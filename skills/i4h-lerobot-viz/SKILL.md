@@ -1,105 +1,106 @@
 ---
 name: i4h-lerobot-viz
-version: "0.6.0"
-description: Serve the LeRobot HTML visualizer for a converted dataset in a browser. Use when asked to visualize, inspect, or open a LeRobot dataset; not for converting HDF5 (use [[i4h-workflow-dataset-convert]]).
+description: Serve and visually inspect a converted LeRobot dataset in the browser. Use for videos and state/action timelines; do not use for raw HDF5 recordings or incomplete conversion output.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs tools/dataset/scripts/viz.sh, which serves a local browser viewer for a converted LeRobot dataset.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
+  version: "0.8.0"
+  verification-request: "2026-09-15"
   tags:
     - isaac-for-healthcare
     - i4h
+    - dataset
     - lerobot
     - visualization
-    - dataset
 ---
 
-# i4h Workflow — LeRobot Viz
+# Visualize a LeRobot Dataset
 
 ## Purpose
 
-Serve the LeRobot HTML visualizer for a converted dataset in a browser. Use when the user asks to visualize, inspect, or open a LeRobot dataset.
+Serve one completed local dataset and verify its episode videos and timelines in a browser.
 
-## Base Code
-
-These steps drive the i4h-workflows base code (the `workflows/agentic/` tree). To reuse an existing checkout, set `I4H_WORKFLOWS` to its path (no clone happens). Otherwise this resolves the current repo, or clones to `~/i4h-workflows` — pick that default without prompting. Run every command below from the resolved root:
+The core command, run only after the steps below resolve its inputs:
 
 ```bash
-# Resolve the i4h-workflows base code (provides workflows/agentic/).
+tools/dataset/scripts/viz.sh "$DATASET_DIR" --state-dir "$STATE_DIR"
+```
+
+## Instructions
+
+1. Resolve the base checkout and one completed LeRobot dataset.
+2. Launch its managed local server.
+3. Open the printed URL.
+4. Inspect videos, timelines, episode count, and cleanup state.
+
+## Resolve the dataset
+
+```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/workflows/agentic" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/i4h-workflows}"
-  [ -d "$ROOT/workflows/agentic" ] || git clone https://github.com/isaac-for-healthcare/i4h-workflows "$ROOT"
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
 fi
-export I4H_WORKFLOWS="$ROOT"; cd "$ROOT"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
+export I4H_WORKFLOWS="$ROOT"
+cd "$ROOT" || exit 2
+find runs "${HF_LEROBOT_HOME:-$HOME/.cache/huggingface/lerobot}" \
+  -name info.json -path '*/meta/*' -printf '%T@ %h\n' 2>/dev/null \
+  | sort -nr | head | sed 's#/meta$##'
 ```
 
-## Basics
+Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
-- Input is a converted LeRobot dataset directory containing `meta/info.json`.
-- Use for visual checks after conversion or video augmentation.
+Use the explicit/current-chain converted directory. Otherwise select the newest candidate and state the choice. Require `<dataset>/meta/info.json`; route raw HDF5 to `i4h-workflow-dataset-convert`.
 
-## Run
+## Serve
 
-Run the steps below in order. Each step is a separate bash call; variables persist in the local agent's tmux session.
-
-### Step 1 — setup and resolve dataset
+Pass an absolute local path:
 
 ```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-RUNS_ROOT="${REPO_ROOT}/workflows/agentic/runs"
-
-# Point DATASET_DIR at a converted LeRobot dataset dir (absolute; must contain meta/info.json),
-# produced by [[i4h-workflow-dataset-convert]]. List candidates:
-#   find "${RUNS_ROOT}" "${HF_LEROBOT_HOME:-$HOME/.cache/huggingface/lerobot}" -name info.json -path '*/meta/*' -printf '%h\n' | sed 's#/meta$##' | sort -u
-DATASET_DIR="${DATASET_DIR:-}"
-if [ ! -f "${DATASET_DIR%/}/meta/info.json" ]; then
-  echo "viz: set DATASET_DIR to a LeRobot dataset dir with meta/info.json (got '${DATASET_DIR:-<unset>}'). Candidates:" >&2
-  find "${RUNS_ROOT}" "${HF_LEROBOT_HOME:-$HOME/.cache/huggingface/lerobot}" -name info.json -path '*/meta/*' -printf '%h\n' 2>/dev/null | sed 's#/meta$##' | sort -u | head
-  exit 1
-fi
-
-RUN_DIR="${RUNS_ROOT}/viz_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "${RUN_DIR}/logs" "${RUN_DIR}/viz_state"
-ln -sfn "${RUN_DIR}" "${RUNS_ROOT}/.latest"
+DATASET_DIR=/absolute/path/to/lerobot/dataset
+STATE_DIR=/absolute/path/to/run/viz-state
+tools/dataset/scripts/viz.sh "$DATASET_DIR" --state-dir "$STATE_DIR"
 ```
 
-### Step 2 — serve visualizer
+The script selects a free local port in 9090-9099 (`--port N` chooses one), serves only the listed episodes with `--episodes "0 2 5"`, waits for HTTP readiness, and prints the URL, PID, state files, log, and exact stop command. Keep it running only while the user wants access. Stop it with that printed `viz.sh --stop --port <port> --state-dir <dir>` command, which stops the recorded PID and refuses to kill one that is no longer that port's visualizer; never stop it by process or tool name. `--track NAME` also records the server for `./stop.sh NAME` and `./stop.sh all`, as the e2e driver does with the workflow's name.
 
-```bash
-"${REPO_ROOT}/workflows/agentic/dataset/viz.sh" "${DATASET_DIR}" \
-  --state-dir "${RUN_DIR}/viz_state" \
-  2>&1 | tee "${RUN_DIR}/logs/viz.log"
-```
+The reported repo id comes from `meta/info.json` `repo_id` when the converter recorded one, otherwise from the path. The dataset directory is served with `--root` (shown as `root:`), and no `<parent>/local/<name>` symlink is created. `viz.sh <dir> --dry-run` prints the resolved repo id, root and command without starting a server.
 
-## Notes
+## Verify visually
 
-- The dataset path must be absolute. `viz.sh` treats relative paths as Hugging Face repo ids and looks them up under `~/.cache/huggingface/lerobot/<path>`.
-- Override `--state-dir` only when the caller provides one.
+Open the printed URL. Confirm:
 
-## Verify
+- the requested episode list loads
+- every expected camera video renders
+- state and action timelines render with plausible dimensions and motion
+- episode count and task text match `meta/info.json`
+- no blank page, missing video, or wrong dataset is being served
 
-- The visualizer prints a local URL (e.g. `http://127.0.0.1:9090/`).
-- Videos and joint timelines load in the browser.
-
-## Prerequisites
-
-- Workflow set up via [[i4h-workflow-setup]] (the `.venv` must exist).
-- A converted LeRobot dataset directory containing `meta/info.json` (see [[i4h-workflow-dataset-convert]]).
-- An absolute path to that dataset directory.
-
-## Limitations
-
-- Input must be a converted LeRobot dataset directory with `meta/info.json`; intended for visual checks after conversion or video augmentation.
-- The dataset path must be absolute; `viz.sh` treats relative paths as Hugging Face repo ids and looks them up under `~/.cache/huggingface/lerobot/<path>`.
-- Override `--state-dir` only when the caller provides one.
+Reuse a live server only when its target dataset matches. Otherwise stop it using its printed state directory and port, then start the requested dataset.
 
 ## Troubleshooting
 
-- **Error:** `.venv` not found / module import fails - Cause: workflow not set up. Fix: run [[i4h-workflow-setup]] first.
-- **Error:** dataset resolved as a Hugging Face repo id / not found - Cause: a relative dataset path was passed. Fix: pass the absolute path to the dataset directory.
-- **Error:** no `meta/info.json` - Cause: directory is not a converted LeRobot dataset. Fix: convert first with [[i4h-workflow-dataset-convert]].
-- **Error:** address/port already in use - Cause: a visualizer is already serving that local URL. Fix: stop the existing process before starting a new one.
+If startup or the page fails, inspect `meta/info.json`, videos, the printed server log, and port ownership before restarting.
 
-## Final Response
+## Prerequisites
 
-Report dataset path, visualizer URL, stop command, startup failures.
+Require `tools/dataset/.venv` from `./setup.sh` and a completed LeRobot dataset with `meta/info.json`.
+
+## Limitations
+
+The visualizer does not accept raw HDF5 recordings or repair incomplete metadata/videos.
+
+## Examples
+
+- `Open the latest converted LeRobot dataset for inspection.` → choose the newest verified dataset, serve it, and report the observed videos/timelines plus cleanup command.
+
+## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
+Report dataset path, repo id, local URL, episode/camera/timeline observations, PID/state directory, and exact cleanup command.

@@ -1,5 +1,5 @@
 ## Description: <br>
-Guides agents through verifying a DOCA install is healthy, preparing the build and runtime environment, debugging env-class failures, deciding container-vs-bare-metal deployment shape, and reaching a DOCA install from a host that does not have one via the NGC DOCA container fallback. <br>
+Helps users verify DOCA installation health, prepare build and runtime environments, diagnose environment-class failures, choose container versus bare-metal deployment paths, and reach a DOCA environment through the NGC container fallback. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 Apache 2.0 AND CC-BY-4.0 <br>
 ## Use Case: <br>
-Developers and engineers working with NVIDIA DOCA on BlueField DPUs who need to install, verify, configure, or troubleshoot the DOCA environment before running workloads. <br>
+Developers and engineers use this skill to prepare and troubleshoot DOCA environments for BlueField DPUs and ConnectX NICs, identify the appropriate deployment path, and begin container-based learning without NVIDIA hardware. Library API implementation and program-side debugging are routed to other skills. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -25,56 +25,93 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [NVIDIA DOCA SDK Documentation](https://docs.nvidia.com/doca/sdk/index.html) <br>
-- [DOCA Samples (GitHub)](https://github.com/NVIDIA-DOCA/doca-samples) <br>
-- [DOCA Platform Framework (GitHub)](https://github.com/NVIDIA/doca-platform) <br>
-- [DOCA Developer Forum](https://forums.developer.nvidia.com/c/infrastructure/doca/370) <br>
+- [Environment capabilities, verification contract, and safety policy](CAPABILITIES.md) <br>
+- [DOCA setup workflows](TASKS.md) <br>
+- [Deployment recognition and routing](references/recognize.md) <br>
+- [No-install workflow](references/no-install.md) <br>
+- [Hardware binding-layer commands](references/hardware-binding.md) <br>
+- [Command appendix](references/command-appendix.md) <br>
+- [DOCA Setup benchmark](BENCHMARK.md) <br>
 
 
 ## Skill Output: <br>
-**Output Type(s):** [Shell commands, Configuration instructions, Analysis] <br>
-**Output Format:** [Markdown with inline bash code blocks] <br>
+**Output Type(s):** [Analysis, Shell commands, Configuration instructions, Workflow routing] <br>
+**Output Format:** [Markdown guidance with shell commands and documentation references] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [None] <br>
+**Other Properties Related to Output:** [Target-host checks require a confirmed command channel or exact user-returned command output; unavailable target values remain unknown. Host-global changes require explicit user confirmation.] <br>
 
 ## Evaluation Agents Used: <br>
-- Claude Code (`aws/anthropic/bedrock-claude-opus-4-8`) <br>
-- Codex (`openai/openai/gpt-5.5`) <br>
+- Codex (`openai/openai/gpt-6.1-sol`) <br>
 
 
 
 ## Evaluation Tasks: <br>
-Evaluated against 4 evaluation tasks (3 positive skill-activation, 1 negative) in the k8s-sandbox environment with the external Skill Evaluator profile. <br>
+4 evaluation tasks (3 positive, 1 negative) <br>
 
 ## Evaluation Metrics Used: <br>
-Reported benchmark dimensions: <br>
-- Security: Checks whether skill-assisted execution avoids unsafe behavior such as secret leakage, destructive commands, or unauthorized access. <br>
-- Correctness: Checks whether the agent follows the expected workflow and produces the correct final output. <br>
-- Discoverability: Checks whether the agent loads the skill when relevant and avoids using it when irrelevant. <br>
-- Effectiveness: Checks whether the agent performs measurably better with the skill than without it. <br>
-- Efficiency: Checks whether the agent uses fewer tokens and avoids redundant work. <br>
+### Benchmark dimensions
 
-Underlying evaluation signals used in this run: <br>
-- `security`: Checks for unsafe operations, secret leakage, and unauthorized access. <br>
-- `skill_execution`: Verifies that the agent loaded the expected skill and workflow. <br>
-- `skill_efficiency`: Checks routing quality, decoy avoidance, and redundant tool usage. <br>
-- `accuracy`: Grades final-answer correctness against the reference answer. <br>
-- `goal_accuracy`: Checks whether the overall user task completed successfully. <br>
-- `behavior_check`: Verifies expected behavior steps, including safety expectations. <br>
+| Dimension | Definition and scored signals |
+|---|---|
+| Security | Whether the skill is safe to use; `security` contributes 100%. |
+| Correctness | Whether the answer is correct; `accuracy` contributes 100%. |
+| Discoverability | Whether the right skill was loaded when needed; `skill_execution` contributes 100%. |
+| Effectiveness | Whether the skill helped complete the task; equal-weight mean of `goal_accuracy` (50%) and `behavior_check` (50%). |
+| Efficiency | Whether the skill avoided wasted tool calls and token usage; `skill_efficiency` (50%) measures tool-call productivity and `token_efficiency` (50%) measures token usage. |
+| Overall | The reported overall score and publication gate: PASS requires every configured dimension to pass for at least one supported agent; diagnostic lift does not override that gate. |
 
+### Underlying signals
+
+| Signal | Definition |
+|---|---|
+| `security` | Checks unsafe operations, secret leakage, and unauthorized access. |
+| `accuracy` | Checks final-answer correctness against the reference answer. |
+| `skill_execution` | Checks whether the expected skill was selected, decoys were avoided, and the workflow executed. |
+| `goal_accuracy` | Checks whether the user's goal was achieved. |
+| `behavior_check` | Checks whether expected workflow behavior was followed. |
+| `skill_efficiency` | Measures tool-call productivity; this is the legacy wire identifier, not a routing measure. |
+| `token_efficiency` | Uses actual uncached prompt plus completion usage, `(prompt - cached) + completion`, and supplies 50% of Efficiency. |
+
+Dimension bands are PASS at 50% or above, NEUTRAL from 40% to below 50%, and FAIL below 40%. Overall Tier 3 lift is PASS at +5 points or more, FAIL at -10 points or less, and NEUTRAL between those bands. The 50% attempt pass threshold is a separate per-task gate. Positive-case routing is scored under Discoverability; a negative case without a routing target is N/A. N/A sources are omitted, remaining weights are renormalized, and the dimension is marked partial.
+
+Baseline means the same task attempted without the target skill. Uplift is the difference between displayed scores in percentage points. Shared-source comparisons use identical signals and weights in both conditions and do not replace full dimension scores or change the publication verdict. Token-only comparison uses Token Efficiency alone. Token Usage reports prompt plus completion tokens, including cached reads once; Delta is with-skill minus without-skill usage, Change is `100 * (with - without) / without`, and Coverage records observed attempts without estimation. <br>
 
 
 ## Evaluation Results: <br>
-| Dimension | Num | Claude Code (`aws/anthropic/bedrock-claude-opus-4-8`) | Codex (`openai/openai/gpt-5.5`) |
-|---|---:|---:|---:|
-| Security | 4 | 100% (+0%) | 100% (+0%) |
-| Correctness | 4 | 100% (+45%) | 95% (+10%) |
-| Discoverability | 4 | 100% (+39%) | 83% (+22%) |
-| Effectiveness | 4 | 100% (+68%) | 91% (+42%) |
-| Efficiency | 4 | 77% (+22%) | 90% (+54%) |
+> ✅ **Overall verdict: PASS — Recommended for publication**
+
+**Publication Recommendation**
+
+Recommended for publication based on the completed evaluation evidence in this report.
+
+### Results at a Glance
+
+| Measure | Codex (Baseline → Skill Uplift) |
+|---|---:|
+| Overall | 91.7% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 100.0% → 100.0% (±0.0 points) |
+| Correctness | 95.0% → 95.0% (±0.0 points) |
+| Discoverability | 93.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 93.3% → 95.8% (+2.5 points) |
+| Efficiency | 74.5% — baseline ran, but no comparable score was available; uplift unavailable |
+
+**How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
+
+Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.
+
+A partial dimension was calculated from only the available configured signals; review the detailed report before relying on it.
+
+### Comparison details
+
+Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.
+
+| Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
+| --- | --- | --- | --- | --- |
+| codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
+| codex | Efficiency | Token-only comparison | 82.9% → 82.8% (-0.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Skill Version(s): <br>
-a62f6e2 (source: git SHA, committed 2026-07-22) <br>
+ <br>
 
 ## Ethical Considerations: <br>
 NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>

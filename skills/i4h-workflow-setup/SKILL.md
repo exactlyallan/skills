@@ -1,108 +1,133 @@
 ---
 name: i4h-workflow-setup
-version: "0.6.0"
-description: Verify host requirements and run `workflows/agentic/setup.sh`. Use when asked to set up, install, or bootstrap the agentic workflow, or hits missing `.venv`, third-party checkout, or engine errors.
+description: Clone i4h-workflows if missing and set up its component environments and third-party checkouts. Use for installation, missing environments, or third-party failures; not for rollouts.
+compatibility: Uses an existing i4h-workflows checkout, or clones github.com/isaac-for-healthcare/i4h-workflows over the network when none is found; any other source needs the user's confirmation. Runs ./setup.sh, which installs the component environments with uv and clones the pinned third-party repositories, then the repository's CPU tests; checks git, uv, nvidia-smi, and disk space.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
+  version: "0.8.0"
+  verification-request: "2026-09-15"
   tags:
     - isaac-for-healthcare
     - i4h
-    - agentic-workflow
     - setup
-    - installation
+    - dependencies
 ---
 
-# i4h Workflow — Setup
+# i4h Workflow Setup
 
 ## Purpose
 
-Verify host requirements and run the idempotent `workflows/agentic/setup.sh` to bootstrap the agentic workflow. Use when asked to set up, install, or bootstrap the workflow, or when hitting a missing `.venv`, third-party checkout, or engine error.
+Prepare every component environment, then prove that the scenes and their IsaacLab-Arena environments are discoverable without launching Isaac Sim.
 
-## Base Code
-
-These steps drive the i4h-workflows base code (the `workflows/agentic/` tree). To reuse an existing checkout, set `I4H_WORKFLOWS` to its path (no clone happens). Otherwise this resolves the current repo, or clones to `~/i4h-workflows` — pick that default without prompting. Run every command below from the resolved root:
+The core command, run only after the steps below resolve its inputs:
 
 ```bash
-# Resolve the i4h-workflows base code (provides workflows/agentic/).
-ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/workflows/agentic" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/i4h-workflows}"
-  [ -d "$ROOT/workflows/agentic" ] || git clone https://github.com/isaac-for-healthcare/i4h-workflows "$ROOT"
-fi
-export I4H_WORKFLOWS="$ROOT"; cd "$ROOT"
+./setup.sh  # in the checkout the resolver below finds or clones
 ```
 
-## Basics
+## Instructions
 
-- `workflows/agentic/setup.sh` is the idempotent setup entry point.
-- Cosmos setup is separate; invoke only when the user asks for Cosmos or video transfer.
+1. Resolve the base checkout.
+2. Run every host preflight check.
+3. Run default full setup.
+4. Verify the component environments, scene discovery, and the CPU contract checks.
+
+## Resolve the checkout
+
+```bash
+export I4H_WORKFLOWS_REPO_URL="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL%/}"
+I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%.git}"
+[ -n "$I4H_REPO_DIR_NAME" ] || { echo "Cannot derive a checkout name from I4H_WORKFLOWS_REPO_URL" >&2; exit 2; }
+ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
+if [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  ROOT="${I4H_WORKFLOWS:-$HOME/$I4H_REPO_DIR_NAME}"
+  [ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || {
+    case "${I4H_WORKFLOWS_REPO_URL%/}" in
+      https://github.com/isaac-for-healthcare/i4h-workflows|https://github.com/isaac-for-healthcare/i4h-workflows.git) ;;
+      *) [ "${I4H_WORKFLOWS_REPO_URL_TRUSTED:-}" = "${I4H_WORKFLOWS_REPO_URL%/}" ] || { echo "Untrusted workflows source $I4H_WORKFLOWS_REPO_URL: ask the user to confirm it, then set I4H_WORKFLOWS_REPO_URL_TRUSTED to the same URL" >&2; exit 2; } ;;
+    esac
+    git clone "$I4H_WORKFLOWS_REPO_URL" "$ROOT" || exit 2
+  }
+fi
+export I4H_WORKFLOWS="$ROOT"
+cd "$ROOT"
+```
+
+Treat this resolver as part of the skill contract: a hosted copy may run outside the base repository, so never assume the current checkout contains the scene manifests in `arena/i4h_arena/scenes/manifest`. `I4H_WORKFLOWS_REPO_URL` selects the clone source. When `I4H_WORKFLOWS` is unset, derive the fallback directory from that URL; set `I4H_WORKFLOWS` only to reuse or choose a specific destination. Never replace an existing checkout. The resolver clones only the maintained URL: any other `I4H_WORKFLOWS_REPO_URL` stops it until the user has confirmed that source and `I4H_WORKFLOWS_REPO_URL_TRUSTED` is set to the same URL.
 
 ## Preflight
 
 ```bash
+uname -srm
 command -v uv
 command -v git
 nvidia-smi
 df -h .
+./setup.sh --help
 ```
 
-Required: Linux, `uv`, `git`, NVIDIA driver/GPU, disk space for third-party checkouts. Docker is optional unless using Cosmos or local VLM containers.
+Require supported Linux on `x86_64` or `aarch64`, `uv`, Git, network access for missing packages/assets, sufficient disk and model-cache space, and an NVIDIA driver compatible with the repository's Isaac Sim version. Read the exact current requirements from `./README.md`; do not rely on remembered version numbers. Require Docker only when the requested local VLM or Cosmos service needs it.
 
-Run the steps below in order. Each step is a separate bash call; variables persist in the local agent's tmux session.
+## Sync
 
-### Step 1 — resolve repo and run dir
+Arena uses the public `i4h-physics-simulation` checkout at the revision pinned in `third_party/setup.sh`, including its neutral `i4h-host` package. Warp installs from the package index; no local patched wheel or fixed native-library hash is required. The upstream captured-HashGrid defect is tracked by [Warp #2426](https://github.com/NVIDIA/warp/issues/2426); its regression tests are opt-in in the physics checkout, not ordinary setup or CPU CI gates. Preserve failures when running those explicit diagnostics.
+
+Arena installs its GR00T N1.6 client from a pinned Git source, so a fresh locked sync needs GitHub network access. Only the isolated N1.6 policy-service target needs the local GR00T checkout. Asset verification resolves the active numerical directory from `arena/pyproject.toml`; never substitute a historical checkout.
+
+Run the default full setup:
 
 ```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-RUN_DIR="${REPO_ROOT}/workflows/agentic/runs/setup_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "${RUN_DIR}/logs"
-ln -sfn "${RUN_DIR}" "${REPO_ROOT}/workflows/agentic/runs/.latest"
+./setup.sh
 ```
 
-### Step 2 — run setup
-
-On a freshly cloned repo the harness may ask to approve `setup.sh` once. Set `I4H_WORKFLOWS` to a pre-existing trusted clone to skip the fresh-clone gate.
+The explicit equivalent is:
 
 ```bash
-"${REPO_ROOT}/workflows/agentic/setup.sh" > "${RUN_DIR}/logs/setup.log" 2>&1
+./setup.sh all
 ```
 
-Watch progress with `tail -f "${RUN_DIR}/logs/setup.log"`. For component-specific retries (also idempotent):
+Setup syncs every uv project, each with its own lock and `.venv`: the light projects `common` and `rl`; the policy stacks `tasks/gr00t_n15`, `tasks/gr00t_n16`, `tasks/gr00t_n17`, and `tasks/openpi_pi0`; the tools `tools/mimic`, `tools/dataset`, `tools/cosmos`, `tools/annotator`, and `tools/patient_twin`; and `arena`, the IsaacLab-Arena simulator environment. Set `I4H_SETUP_PROJECTS` to a space-separated subset only when the user asks for specific components or a specialized container needs them; ordinary host setup leaves it unset.
 
-```bash
-"${REPO_ROOT}/workflows/agentic/third_party/setup.sh"
-"${REPO_ROOT}/workflows/agentic/policy/gr00t_n16/setup.sh"
-```
+Use `./setup.sh links` only to restore project `.venv` links when `I4H_VENV_ROOT` keeps the environments outside the checkout. Use `./setup.sh clean` only when the user explicitly requests a full rebuild or cleanup because it deletes generated caches, component environments, and third-party checkouts. Setup is idempotent; do not clean as a generic repair. The setup script restores the pinned third-party sources (Isaac Lab, IsaacLab-Arena, GR00T, openpi, and the others) and the upstream Isaac Sim skill catalog; do not copy that catalog into `skills/`.
 
 ## Verify
 
 ```bash
-"${REPO_ROOT}/workflows/agentic/policy/run.sh" --list-envs
-"${REPO_ROOT}/workflows/agentic/arena/run.sh" --list-envs
-"${REPO_ROOT}/workflows/agentic/policy/run.sh" --env scissor_pick_and_place --dry-run
-"${REPO_ROOT}/workflows/agentic/arena/run.sh" --env scissor_pick_and_place --dry-run
+ls arena/i4h_arena/scenes/manifest
+for project in common rl tasks/gr00t_n15 tasks/gr00t_n16 tasks/gr00t_n17 tasks/openpi_pi0 \
+  tools/mimic tools/dataset tools/cosmos tools/annotator tools/patient_twin arena; do
+  [ -x "$project/.venv/bin/python" ] && echo "ok $project" || echo "missing $project"
+done
+ISAACSIM_SKILLS_DIR="$(sed -n 's/^ISAACSIM_SKILLS_DIR="\(.*\)"$/\1/p' third_party/setup.sh)"
+test -n "$ISAACSIM_SKILLS_DIR" && test -f "./third_party/$ISAACSIM_SKILLS_DIR/skills/SKILLS.md"
+python3 scripts/run_tests.py --suite light
+arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q
 ```
 
-## Prerequisites
-
-- Linux host with `uv`, `git`, and an NVIDIA driver/GPU (check via the Preflight commands).
-- Disk space for the third-party checkouts (`df -h .`).
-- Docker only when using Cosmos or local VLM containers; otherwise optional.
-
-## Limitations
-
-- Linux only; requires an NVIDIA driver/GPU.
-- Cosmos setup is separate — `setup.sh` does not run it; invoke Cosmos only when the user asks for it.
-- Verify steps use `--list-envs` and `--dry-run`; they confirm envs register and build, not that a full rollout works.
+The light suite checks contracts, manifests, and layering; `arena/tests/test_scene.py` checks that every scene is an IsaacLab-Arena environment named after it. Neither launches Isaac Sim. When the user named a workflow, find its environment and commands in its `docs/workflows/<specialty>.md` page. Use `i4h-workflow-validate` for an actual rollout.
 
 ## Troubleshooting
 
-- **Error:** `uv` / `git` / `nvidia-smi` not found — Cause: missing host requirement. Fix: install it and re-run Preflight before `setup.sh`.
-- **Error:** a single component fails partway through setup — Cause: a checkout or component venv did not finish. Fix: re-run that component's script (e.g. `third_party/setup.sh`, `arena/setup.sh`, `policy/setup.sh`); all are idempotent.
-- **Error:** `--list-envs` or `--dry-run` fails after setup — Cause: setup incomplete or a component venv missing. Fix: inspect `${RUN_DIR}/logs/setup.log` (or `workflows/agentic/runs/.latest/logs/setup.log`) and re-run `setup.sh` or the failing component script.
-- **Error:** `setup.sh` fails instantly redirecting to a missing log dir — Cause: Step 2 ran before Step 1, so `${RUN_DIR}/logs` does not exist. Fix: run Step 1 first, then Step 2.
+On failure, report the first host, network, checkout, or uv-sync error and rerun full setup only after correcting that cause. Setup prints `failed: <projects>` for the projects whose sync failed; report each one.
 
-## Final Response
+## Prerequisites
 
-Report setup status, failed component (if any), relevant log path, next recommended smoke test.
+Require supported Linux, network access, `uv`, Git, disk space, and a compatible NVIDIA GPU/driver for simulator use.
+
+## Limitations
+
+Setup does not download every optional checkpoint or prove any rollout succeeds. `clean` is destructive to generated environments and third-party checkouts.
+
+## Examples
+
+- `Set up the i4h workflow on this machine and tell me if any host requirements are missing.` → preflight, run default full setup, then verify the component environments, scene discovery, the light suite, and the Arena scene test.
+
+## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
+Report every host check, synced project, first failing component if any, the scene list and CPU check results, and the smallest next smoke command, such as `./run.sh soarm_scissors` with `HoldPolicy`. Do not claim simulator or policy success from setup alone.

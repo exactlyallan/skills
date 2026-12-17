@@ -1,10 +1,12 @@
 ---
 name: i4h-workflow-dataset-annotate
-version: "0.6.0"
-description: Use a VLM to verify whether each episode satisfies the env's task description. Use when the user asks to annotate, label episodes, filter demos, or gate finetuning on a success classifier.
+description: Grade or filter Isaac Lab HDF5 episodes of i4h workflows with an OpenAI-compatible vision model. Use for visual success labels; do not use for replay, policy evaluation, or recordings without frames.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs the tools/annotator CLI with uv against a caller-provided OpenAI-compatible vision endpoint, or starts the local vLLM server with tools/annotator/scripts/vllm.sh; writes labels only with --write.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
+  version: "0.8.0"
+  verification-request: "2026-09-15"
   tags:
     - isaac-for-healthcare
     - i4h
@@ -13,197 +15,150 @@ metadata:
     - vlm
 ---
 
-# i4h Workflow — Annotate Dataset
+# Annotate Workflow Recordings
 
 ## Purpose
 
-Use a VLM to verify whether each episode satisfies the env's task description. Use when the user asks to annotate, label episodes, filter demos, or gate finetuning on a success classifier.
+Grade sampled camera frames of recorded episodes against a natural-language success criterion with `tools/annotator`, keeping VLM labels separate from simulator success.
 
-## Base Code
-
-These steps drive the i4h-workflows base code (the `workflows/agentic/` tree). To reuse an existing checkout, set `I4H_WORKFLOWS` to its path (no clone happens). Otherwise this resolves the current repo, or clones to `~/i4h-workflows` — pick that default without prompting. Run every command below from the resolved root:
+The core command, run only after the steps below resolve its inputs:
 
 ```bash
-# Resolve the i4h-workflows base code (provides workflows/agentic/).
+# Grade each episode's camera frames with the OpenAI-compatible vision model
+uv run --project tools/annotator i4h-annotator --task "<success criterion>" "${VLM_ARGS[@]}" \
+  offline /absolute/path/to/recording.hdf5 --write
+```
+
+## Instructions
+
+1. Locate the checkout (or use `i4h-workflow-setup` first) and select one HDF5 and one criterion.
+2. Test camera sampling and the vision endpoint.
+3. Run grading and optional filtering on every selected episode.
+4. Compare verdict and output counts.
+
+## Resolve input and criterion
+
+```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/workflows/agentic" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/i4h-workflows}"
-  [ -d "$ROOT/workflows/agentic" ] || git clone https://github.com/isaac-for-healthcare/i4h-workflows "$ROOT"
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
 fi
-export I4H_WORKFLOWS="$ROOT"; cd "$ROOT"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
+export I4H_WORKFLOWS="$ROOT"
+cd "$ROOT" || exit 2
+find runs -name '*.hdf5' -type f -printf '%T@ %p\n' | sort -nr | head
 ```
 
-## Basics
+Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
-- Annotation is optional. Do not run it during validation unless the user requests labels.
-- For natural-language prompts such as "Run Annotation on all recorded episodes", annotate all episodes in one selected HDF5 recording, not every historical HDF5 under `workflows/agentic/runs/`. If the user does not name an HDF5, choose the latest annotatable recording: first look inside `runs/.latest` when it contains an HDF5, otherwise pick the newest non-annotation `.hdf5` under `workflows/agentic/runs/`. Only batch across multiple HDF5 files when the user explicitly asks for all historical recordings, every HDF5 file, or a batch annotation run.
-- **Env config (source of truth):** the annotator reads the success criterion (`policy.task_description`) from `workflows/agentic/config/environments/<env>.yaml`. Pass `--task-description` to override.
-- Talks to an OpenAI-compatible endpoint via `--base-url` (default `http://localhost:8000/v1`) and `--model` (default `Qwen/Qwen3-VL-8B-Instruct`). Point both at a running vision-model server. Do not use text-only/code models such as `qwen3-coder-next`; offline annotation sends image inputs and requires a VLM.
-- Keep every annotation artifact inside `workflows/agentic/runs/<run>/`. Do not create or access `/tmp/annotate_*` or other external temp directories.
+Use the explicit or current-chain HDF5. "All recorded episodes" means every episode in that selected file, not every historical run. Inspect it with `uv run --project tools/dataset i4h-dataset inspect <file>`, which lists each demo's cameras (`obs/<camera>` frames). Identify its scene from the conversation or the run directory; `record_demos.py` recordings also name it as `env_name` in the `data` group's `env_args` attribute.
 
-## Start VLM
+Use the user's explicit success criterion when supplied. Otherwise read the scene manifest `arena/i4h_arena/scenes/manifest/<scene>.yaml`: its `annotate:` block, when present, gives the `criterion`, `cameras`, `judge`, `frames`, `state`, and `min_fraction` for every recording of that scene, and `scripts/e2e/run.sh` passes exactly those.
 
-> **Skip this section if an OpenAI-compatible endpoint serving a vision model is already running** — just set `VLM_BASE_URL`/`VLM_MODEL` in Run to point at it. A local-agent server running `qwen3-coder-next` does not qualify because it is text-only. `annotator/vllm.sh` defaults to port `8000`, so starting it on top of an existing server collides; don't.
+Pass `--scene <scene or workflow>` in place of `--task` to grade with that block; any grading flag given as well overrides its field. `./run.sh show <workflow>` prints the block and the command. Without an `annotate:` block, use the `prompt` (or `summary`) of the workflow's policy task manifest, `tasks/<stack>/i4h_tasks/<stack>/manifest/<task>.yaml` (usually named after the workflow), as `scripts/e2e/run.sh` does, or the visible success condition on the workflow's `docs/workflows/<specialty>.md` page. Phrase placement success as the object reaching and remaining at its target, not as the robot continuing to hold it.
 
-Run the steps below in order. Each step is a separate bash call; variables persist in the local agent's tmux session.
+Choose `--judge terminal` (the default) when success is a state the final frames show, such as an object in a tray. Choose `--judge trajectory` when success is a motion, such as a probe sweep, whose end looks much like its start. Repeat `--camera`, or pass a comma-separated list, when no single camera shows the task; without it the annotator grades only the first camera by name.
 
-For readiness, use `workflows/agentic/annotator/vllm.sh ensure`. Do not replace it with raw `docker ps`, fixed sleeps, ad hoc model-listing HTTP probes, or separate manual wait steps; the helper owns the start-and-wait policy.
+When success needs a state to last, such as a probe on a phantom for most of a scan, pass it as `--state`: the annotator asks a yes/no question about it at `--state-samples` evenly spaced instants from the first frame to the last (default 8, at least 4) and fails an episode where it holds at fewer than `--min-fraction` of them (default 0.5) before asking the whole-attempt question.
 
-### Step 1 — start VLM (if needed)
+## Resolve the endpoint
 
-Run this exact command. Do not add `sleep`, `status`, `curl`, or shell control operators around it:
+Use a caller-provided OpenAI-compatible vision endpoint/model first. Local Agent exposes that configuration as `I4H_AGENT_VL_BASE_URL`, `I4H_AGENT_VL_MODEL`, and `I4H_AGENT_VL_API_KEY_FILE`: under the Local Agent the key is only in that file, which is passed as `--api-key-file`. Elsewhere the key comes from `I4H_AGENT_VL_API_KEY` or `I4H_AGENT_API_KEY`. Map those generic agent variables to the annotator without printing the credential:
 
 ```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-"${REPO_ROOT}/workflows/agentic/annotator/vllm.sh" ensure
-```
-
-## Run (Offline HDF5)
-
-Run the steps below in order. Each step is a separate bash call; variables persist in the local agent's tmux session.
-
-### Step 1 — setup and resolve HDF5
-
-```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-ENV_ID=scissor_pick_and_place
-RUNS_ROOT="${REPO_ROOT}/workflows/agentic/runs"
-
-# LLM endpoint + model (OpenAI-compatible vLLM). Defaults match annotator/vllm.sh; override to use an
-# external vision server — e.g. VLM_BASE_URL=http://localhost:8000/v1 VLM_MODEL=qwen3-vl-32b
-VLM_BASE_URL="${VLM_BASE_URL:-http://localhost:8000/v1}"
-VLM_MODEL="${VLM_MODEL:-Qwen/Qwen3-VL-8B-Instruct}"
-
-# Point HDF5_PATH at a real recording (absolute path). Recordings come from teleop, mimic, or
-# validate (which writes data/verify.hdf5 under each runs/eval_* dir). If HDF5_PATH is not set,
-# choose one recording: an HDF5 inside runs/.latest if present, otherwise the newest non-annotation
-# HDF5 under runs/. "All recorded episodes" means all episodes inside this one HDF5.
-HDF5_PATH="${HDF5_PATH:-}"
-if [ ! -f "${HDF5_PATH}" ]; then
-  LATEST_RUN="$(readlink -f "${RUNS_ROOT}/.latest" 2>/dev/null || true)"
-  if [ -n "${LATEST_RUN}" ] && [ -d "${LATEST_RUN}" ]; then
-    HDF5_PATH="$(
-      find "${LATEST_RUN}" -name '*.hdf5' -type f -printf '%T@ %p\n' 2>/dev/null \
-        | sort -nr | awk 'NR==1 { $1=""; sub(/^ /, ""); print; exit }'
-    )"
+VLM_ARGS=()
+if [ -n "${I4H_AGENT_VL_BASE_URL:-}" ] && [ -n "${I4H_AGENT_VL_MODEL:-}" ]; then
+  I4H_VLM_URL="${I4H_AGENT_VL_BASE_URL%/}"
+  case "$I4H_VLM_URL" in */v1) ;; *) I4H_VLM_URL="$I4H_VLM_URL/v1" ;; esac
+  export I4H_VLM_URL
+  VLM_ARGS=(--model "$I4H_AGENT_VL_MODEL")
+  if [ -n "${I4H_AGENT_VL_API_KEY_FILE:-}" ]; then
+    VLM_ARGS+=(--api-key-file "$I4H_AGENT_VL_API_KEY_FILE")   # Local Agent: pass the path, never the value
+  else
+    export OPENAI_API_KEY="${I4H_AGENT_VL_API_KEY:-${I4H_AGENT_API_KEY:-EMPTY}}"
   fi
 fi
-if [ ! -f "${HDF5_PATH}" ]; then
-  HDF5_PATH="$(
-    find "${RUNS_ROOT}" \( -path '*/annotate_*' -o -path '*/.latest' \) -prune -o \
-      -name '*.hdf5' -type f -printf '%T@ %p\n' 2>/dev/null \
-      | sort -nr | awk 'NR==1 { $1=""; sub(/^ /, ""); print; exit }'
-  )"
-fi
-if [ ! -f "${HDF5_PATH}" ]; then
-  echo "annotate: set HDF5_PATH to an existing .hdf5 (got '${HDF5_PATH:-<unset>}'). Candidates:" >&2
-  find "${RUNS_ROOT}" \( -path '*/annotate_*' -o -path '*/.latest' \) -prune -o \
-    -name '*.hdf5' -type f -printf '%TY-%Tm-%Td %TH:%TM  %p\n' 2>/dev/null | sort -r | head
-  exit 1
-fi
-
-RUN_DIR="${RUNS_ROOT}/annotate_${ENV_ID}_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "${RUN_DIR}/data" "${RUN_DIR}/logs" "${RUN_DIR}/tmp"
-ln -sfn "${RUN_DIR}" "${RUNS_ROOT}/.latest"
 ```
 
-### Step 2 — annotate offline
+`EMPTY` is only the placeholder key that keyless endpoints accept. If the endpoint rejects it as unauthorized, stop and ask the user for the endpoint's key; do not retry with guessed values.
+
+If no caller-provided endpoint/model is available, start the repository's local service:
 
 ```bash
-TMPDIR="${RUN_DIR}/tmp" "${REPO_ROOT}/workflows/agentic/annotator/run.sh" \
-  --env "${ENV_ID}" \
-  --base-url "${VLM_BASE_URL}" \
-  --model "${VLM_MODEL}" \
-  --output "${RUN_DIR}/annotations.jsonl" \
-  offline \
-  --hdf5-path "${HDF5_PATH}" \
-  --filter "${RUN_DIR}/data/filtered.hdf5" \
-  > "${RUN_DIR}/logs/annotator.log" 2>&1
+tools/annotator/scripts/vllm.sh ensure
 ```
 
-### Step 3 — summarize annotations
+If it warns that a cache path is not writable, report the printed `sudo chown` command to the user; do not run sudo yourself.
+
+Record whether this invocation started it. Do not hard-code a model name in the skill; use the CLI/service defaults unless the user supplies one.
+
+## Dry-run sampling when needed
 
 ```bash
-SUCCESS_COUNT=$(grep -c '"success": true' "${RUN_DIR}/annotations.jsonl" 2>/dev/null || true)
-FAILURE_COUNT=$(grep -c '"success": false' "${RUN_DIR}/annotations.jsonl" 2>/dev/null || true)
-printf 'annotations: success=%s failure=%s\n' "${SUCCESS_COUNT}" "${FAILURE_COUNT}"
-grep -E "Traceback|Error|FAILED" "${RUN_DIR}/logs/annotator.log" || true
+uv run --project tools/annotator i4h-annotator \
+  --task "<success criterion>" \
+  --dry-run \
+  offline /absolute/path/to/recording.hdf5
 ```
 
-### Step 4 — stop VLM (only if you started it in Start VLM)
+Use this to verify cameras and sampled frames without transmitting images.
 
-Skip when using an external server (e.g. the local-agent one) — it would kill that server.
+## Grade and filter
 
 ```bash
-"${REPO_ROOT}/workflows/agentic/annotator/vllm.sh" stop
+RUN_DIR="$(pwd)/runs/<workflow>/$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$RUN_DIR"
+uv run --project tools/annotator i4h-annotator \
+  --task "<success criterion>" \
+  "${VLM_ARGS[@]}" \
+  offline /absolute/path/to/recording.hdf5 \
+  --write
 ```
 
-## Live Mode
+For a scene with an `annotate:` block, replace `--task "<success criterion>"` with `--scene <scene>`.
 
-Annotate the latest camera frames from a **running** policy/Arena session over Zenoh (cameras default to the env config). Use only when such a session is already up and the user asks for live judging.
+Global options go before `offline`: add `--base-url`, `--model`, `--camera`, `--judge`, `--frames`, `--state`, `--min-fraction`, or `--state-samples` only when selected. `offline` takes `--write`, `--filter`, and `--node`. `--write` stores `vlm_success` and `vlm_success_reason` on each demo, and `vlm_success_state_fraction` with `--state`. Add `--filter "$RUN_DIR/filtered.hdf5"` only when filtering was requested; a summarize-only prompt must grade all episodes without requiring at least one success. `--node` grades one node's frames and works only for recordings that carry per-node `segments`, which only the earlier `run.sh` launcher wrote; Isaac Lab recordings have none. Keep credentials in environment variables or key files; never print or cat them.
 
-Run the steps below in order. Each step is a separate bash call; variables persist in the local agent's tmux session.
-
-### Step 1 — setup
+Stop the local VLM only if this invocation started it:
 
 ```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-ENV_ID=scissor_pick_and_place
-RUNS_ROOT="${REPO_ROOT}/workflows/agentic/runs"
-VLM_BASE_URL="${VLM_BASE_URL:-http://localhost:8000/v1}"
-VLM_MODEL="${VLM_MODEL:-Qwen/Qwen3-VL-8B-Instruct}"
-RUN_DIR="${RUNS_ROOT}/annotate_live_${ENV_ID}_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "${RUN_DIR}/tmp"
+tools/annotator/scripts/vllm.sh stop
 ```
-
-### Step 2 — annotate live
-
-```bash
-TMPDIR="${RUN_DIR}/tmp" "${REPO_ROOT}/workflows/agentic/annotator/run.sh" \
-  --env "${ENV_ID}" \
-  --base-url "${VLM_BASE_URL}" \
-  --model "${VLM_MODEL}" \
-  --output "${RUN_DIR}/live.jsonl" \
-  live \
-  --count 5 \
-  --interval 2.0 \
-  --timeout 30.0
-```
-
-- `--count 0` runs forever; `--interval` is seconds between snapshots; `--timeout` is how long to wait for first frames from every camera.
-- `--min-success-frames N` (needs a finite `--count`) exits non-zero unless at least N sampled snapshots pass — use it as a gate.
-- `--dump-frames-dir DIR` saves sampled frames; add `--dump-frames-only` to dump without calling the VLM.
-- `--cameras a,b` overrides the env's Zenoh camera names.
 
 ## Verify
 
-- `annotations.jsonl` exists.
-- Filtered HDF5 exists when `--filter` was passed.
-- Tally success/failure counts from the JSONL before reporting.
+Inspect the annotator summary. If filtering was requested, also inspect the filtered file:
 
-## Prerequisites
+```bash
+uv run --project tools/dataset i4h-dataset inspect "$RUN_DIR/filtered.hdf5"
+```
 
-- Workflow set up via [[i4h-workflow-setup]] (the `.venv` must exist).
-- An existing HDF5 recording to annotate (set `HDF5_PATH` to an absolute path; the Run block lists candidates if it's unset or wrong).
-- A reachable OpenAI-compatible endpoint serving a vision model — either start the annotator's own (`annotator/vllm.sh start`) or point `VLM_BASE_URL`/`VLM_MODEL` at an existing vision server. The current `qwen3-coder-next` local-agent endpoint is not sufficient because it is text-only.
-- Annotation is optional — only run it when the user requests labels.
+Require a verdict for every selected episode and reconcile pass/fail counts plus filtered counts when applicable. Episodes with identical sampled frames, such as `tools/mimic` variants of one source demo, receive one verdict; the summary line counts graded and reused verdicts separately, and `--write` records the episode it came from in `vlm_success_from` (`--filter` rewrites it to the renumbered name). The filtered file keeps the source's `format_version` and `env_args`, so it still replays and converts. Treat endpoint errors, absent cameras, partial writes, and unexplained zero-episode output as failure. An all-failure verdict set is a valid completed grading run for summarize-only prompts; it is not a valid filtered dataset.
 
-## Limitations
-
-- Annotation is optional and is not run during validation unless requested.
-- Requires a reachable OpenAI-compatible vLLM server; defaults to `localhost:8000/v1`.
-- Live mode applies only when a policy/Arena session is already running and the user requests live judging.
-- The annotator reads task text from the env YAML; override per-run with `--task-description`.
+The annotator warns about demos that predate `recording_version` 1 only in recordings from the earlier `run.sh` launcher, whose final frame may show the next episode; re-record those rather than grade their final frames. Isaac Lab's recorder writes an episode before resetting it.
 
 ## Troubleshooting
 
-- **Error:** `.venv` not found / module import fails - Cause: workflow not set up. Fix: run [[i4h-workflow-setup]] first.
-- **Error:** connection refused at `localhost:8000/v1` - Cause: no vLLM at `VLM_BASE_URL`. Fix: start one (`annotator/vllm.sh start`) or set `VLM_BASE_URL`/`VLM_MODEL` to a running server.
-- **Error:** model not found / 404 from the endpoint - Cause: `VLM_MODEL` is not the id the server actually serves. Fix: set `VLM_MODEL` to the served name (e.g. `qwen3-vl-32b`; check `curl ${VLM_BASE_URL}/models`).
-- **Error:** image input unsupported / bad request from a text model - Cause: the endpoint is serving a text-only/code model such as `qwen3-coder-next`. Fix: use a vision model endpoint such as Qwen3-VL for annotation.
-- **Error:** input HDF5 not found - Cause: `HDF5_PATH` unset or not a real file. Fix: pick an absolute path from the candidates the Run block prints.
-- **Error:** filtered HDF5 missing - Cause: `--filter` was not passed. Fix: add `--filter <path>` to write the filtered dataset.
+Check camera sampling before endpoint/authentication errors. Never accept partial writes or a filtered file with an unexplained zero count. When simulator-successful episodes all fail, dump the sampled frames from each camera before changing the criterion: a tiny or occluded subject calls for another `--camera`, and a motion task graded on its end state calls for `--judge trajectory`. When the reasons say the state held at k/N sampled instants, under the required fraction, check the `state` wording against those instants' frames, when the recordings reach the state (a slower approach leaves fewer instants), and `--min-fraction` before changing the criterion. A camera scene recorded without `--enable_cameras` has no frames to grade; endoluminal recordings keep `obs/fluoroscopy` either way.
 
-## Final Response
+## Prerequisites
 
-Report env, input HDF5, annotations path, filtered HDF5 (if any), success/failure counts, VLM blockers.
+Require a readable HDF5 recording with camera frames and, unless dry-running, a reachable OpenAI-compatible vision endpoint.
+
+## Limitations
+
+Visual grading cannot recover missing frames or prove simulator state that is not visible. The annotator grades recorded files only; it has no live mode.
+
+## Examples
+
+- `Run annotation on all recorded episodes and summarize.` → select the current HDF5, take the criterion from its scene's `annotate:` block or task prompt, grade every episode with `--write`, and report pass/fail counts.
+
+## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
+Report source HDF5, selected criterion and its origin, camera, judge, model, endpoint origin, graded and reused pass/fail counts, filtered path/count when requested, dry-run result if used, and local-service cleanup.
