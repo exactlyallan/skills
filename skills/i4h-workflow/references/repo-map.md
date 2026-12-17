@@ -1,67 +1,58 @@
-# Agentic Repo Map
+# Workflow Ownership Map
 
-Load this when authoring, forking, or baking agentic environments. Keep env YAMLs as the source of truth and inspect the concrete source files for the selected env before generating code.
+Use this map after reading `./AGENTS.md` and `./DESIGN.md`. Inspect the concrete implementation before editing; filenames are not API contracts.
 
-## Source of Truth
+## Authoring and runtime ownership
 
-- Env YAML: `workflows/agentic/config/environments/<env>.yaml` defines robot, cameras, policy stack, model source, task text, arena defaults, and dataset mapping.
-- Arena env discovery: `workflows/agentic/arena/arena/environments/__init__.py` imports every `*_environment.py` module and matches each class `name` to a YAML file. A class without YAML, or YAML without class, fails registration.
-- `workflows/agentic/arena/arena/registry.py` is only a compatibility shim over `arena.environments`.
-- Run commands from the repo root and keep the `workflows/agentic/` prefix when writing files.
+| Concern | Owner | Source |
+|---|---|---|
+| Workflow id → scene and modes: policy, policy server, devices | Workflow declaration, run by `run.sh` and `stop.sh` | `./workflows/<specialty>/<workflow>.yaml`, `./scripts/run_workflow.py` |
+| Workflow guides and commands | Specialty page | `./docs/workflows/<specialty>.md` |
+| Every scene as an IsaacLab-Arena external environment, shared environment flags | Environments | `./arena/i4h_arena/environments.py` |
+| World assets, cameras, randomization, embodiment choice, scene-specific flags, teleop device declaration | Scene | `./arena/i4h_arena/scenes/<scene>.py`, `./arena/i4h_arena/assets/` |
+| Observations, events, rewards, success and failure terminations | Scene task | `./arena/i4h_arena/envcfg/` |
+| Scene capabilities, step budget, control rate | Scene manifest | `./arena/i4h_arena/scenes/manifest/<scene>.yaml` |
+| Robot articulation, actions, observations, cameras | Embodiment | `./arena/i4h_arena/embodiments/` |
+| Cross-process robot labels, calibration, home pose, teleop device names | Embodiment manifest | `./arena/i4h_arena/embodiments/manifest/<robot>.yaml` |
+| Rule-based controllers and remote-policy clients | Arena policies (`PolicyBase`) | `./arena/i4h_arena/policies/` |
+| Keyboard, leader-arm, and catheter teleoperation | Isaac Lab devices (`DeviceBase`) | `./arena/i4h_arena/devices/` |
+| Live sensor panels for visible runs | Operator UI | `./arena/i4h_arena/ui/` |
+| Policy server, backend/model/observation/training contract | Policy stack and task manifest | `./tasks/<stack>/i4h_tasks/<stack>/`, `./tasks/<stack>/i4h_tasks/<stack>/manifest/<task>.yaml` |
+| HDF5 contract and manifest loaders | Common | `./common/i4h_common/` |
+| Mimic, annotation, conversion, Cosmos, patient twin | Offline tools | `./tools/` |
+| Vectorized online RL stepping, trainer mapping, and hyperparameters | RL training lifecycle | `./rl/`, `./train.sh` |
+| Live scene editing | Bridge and authoring utilities | `./local-agent/bridge.sh`, `./scripts/live_scene_edit.py`, `./scripts/authoring_info.py` |
+| Robot drive (PD) tuning | Arena scripts | `./arena/scripts/robot_pd_tune.py`, `./arena/scripts/robot_pd_tuning.md` |
+| Blank scene generation | Generator | `./scripts/create_blank_environment.py` |
+| Maintained data-to-policy loop | End-to-end driver | `./scripts/e2e/run.sh` |
 
-## Subproject Roles
+`i4h_arena.environments` creates one `<CamelCase>` environment class per scene manifest, so a new manifest is runnable as `--external_environment_class_path i4h_arena.environments:<CamelCase> <scene>`, and as `./run.sh <scene>`, without registration. Environment flags follow the scene name: the shared `--episode_steps`, `--recorder_dataset_export_dir_path`, and `--recorder_dataset_filename`, plus the scene's own `add_cli_args`, such as `--patient_twin`, `--leader_port`, or `--rl_observations`. Launcher and policy flags precede it: Arena turns each policy `Cfg` field into a flag, such as `--embodiment` or `--remote_port`.
 
-| Path | Role |
-|---|---|
-| `workflows/agentic/config/environments/` | Env YAML source of truth. |
-| `workflows/agentic/arena/arena/environments/` | Env classes, CLI args, `get_env`, teleop/replay/policy rollout behavior. |
-| `workflows/agentic/arena/arena/assets/` | Scene assets, USD constants, cameras, table/props/destinations. |
-| `workflows/agentic/arena/arena/tasks/` | Observations, events, success/termination logic, task cfgs. |
-| `workflows/agentic/arena/arena/runtimes/` | Runtime policy IO, camera publishing, action/state bridging. |
-| `workflows/agentic/arena/arena/embodiments/` | Robot embodiment configs for SO-ARM, G1, Franka-style arm. |
-| `workflows/agentic/policy/` | Policy stack dispatch, inference daemon, train CLIs, stack registries. |
-| `workflows/agentic/dataset/` | HDF5 to LeRobot conversion and modality metadata. |
-| `workflows/agentic/annotator/` | VLM success annotation and HDF5 filtering. |
-| `workflows/agentic/mimic/` | HDF5 trajectory expansion. |
-| `workflows/agentic/common/` | Shared config, robot constants, messaging utilities. |
+## Dependency rules
 
-## Existing Env Map
+`tests/test_layering.py` enforces these:
 
-| Env | YAML | Env class | Assets | Task | Runtime | Policy stack |
-|---|---|---|---|---|---|---|
-| `scissor_pick_and_place` | `config/environments/scissor_pick_and_place.yaml` | `arena/environments/scissor_pick_and_place_environment.py` | `arena/assets/scissor_pick_and_place.py` | `arena/tasks/scissor_pick_and_place.py` | `arena/runtimes/scissor_pick_and_place.py` | `gr00t_n15` default, N1.7 alternative |
-| `locomanip_tray_pick_and_place` | `config/environments/locomanip_tray_pick_and_place.yaml` | `arena/environments/locomanip_tray_pick_and_place_environment.py` | `arena/assets/locomanip.py` | `arena/tasks/tray_pick_and_place.py` | `arena/runtimes/locomanip_tray_pick_and_place.py` | `gr00t_n16` |
-| `locomanip_push_cart` | `config/environments/locomanip_push_cart.yaml` | `arena/environments/locomanip_push_cart_environment.py` | `arena/assets/locomanip.py` | `arena/tasks/push_cart.py` | `arena/runtimes/locomanip_push_cart.py` | `gr00t_n16` |
-| `assemble_trocar` | `config/environments/assemble_trocar.yaml` | `arena/environments/assemble_trocar_environment.py` | `arena/assets/assemble_trocar.py` | `arena/tasks/assemble_trocar.py` | `arena/runtimes/assemble_trocar.py` | `gr00t_n15`, inference-only |
-| `ultrasound_liver_scan` | `config/environments/ultrasound_liver_scan.yaml` | `arena/environments/ultrasound_liver_scan_environment.py` | `arena/assets/ultrasound_liver_scan.py` | `arena/tasks/ultrasound_liver_scan.py` | `arena/runtimes/ultrasound_liver_scan.py` | `openpi_pi0` |
+- Keep `common` independent of every other i4h layer, Isaac Sim, and Isaac Lab.
+- Keep `arena` free of policy stacks: it never imports `i4h_tasks.*`, GR00T models or configs, or openpi. Only the policy clients Arena itself uses cross over.
+- Keep each policy stack a leaf that depends only on `common` among i4h layers and never imports Arena, Isaac Sim, or Isaac Lab (`gr00t_n16` may reuse Arena's G1 joint-remapping helpers).
+- Keep offline tools independent of Arena, RL, Isaac Sim, and Isaac Lab.
+- Let only an isolated RL trainer own vectorized stepping; `rl` imports the simulator and model stacks lazily, after its preflight.
 
-Paths in the table are under `workflows/agentic/`.
+## Existing pattern families
 
-## Pattern Families
+- SO-ARM scissors: `scissor_pick_and_place` as `SoarmScissors` (`soarm_scissors`); the rule-based `i4h_arena.policies.scissors.ScissorPickPlacePolicy`; GR00T N1.5 served by `i4h_tasks.gr00t_n15.serve` with `Gr00tN15RemotePolicy --embodiment so101_scissors`; GR00T N1.7 served by `i4h_tasks.gr00t_n17.serve` with `Gr00tN17RemotePolicy`; `record_demos.py` with the `keyboard` or `so101_leader` device; `replay_demos.py`; and the e2e loop.
+- G1 loco-manipulation: `locomanip_push_cart` and `locomanip_tray_pick_and_place` as `G1Cart` and `G1Tray`; GR00T N1.6 on GR00T's own `run_gr00t_server.py` with Arena's `Gr00tRemoteClosedloopPolicy` and `tasks/gr00t_n16/config/g1_locomanipulation.yaml`; `record_demos.py --embodiment g1_locomanip_wbc_pink --teleop_device keyboard_23d`; and `replay_demos.py`.
+- G1 trocar: `assemble_trocar` as `G1Trocar` (`g1_trocar`); GR00T N1.5 with `Gr00tN15RemotePolicy`; separate RLinf PPO post-training through `./train.sh rl assemble_trocar`.
+- Ultrasound reach: `ultrasound_probe_reach` as `UltrasoundProbeReach`; RSL-RL PPO training through `./train.sh rl`, evaluated with Arena's `rsl_rl` policy and the scene's `--rl_observations` flag.
+- Ultrasound liver scan: `ultrasound_liver_scan` as `PandaPhantom` (`panda_phantom`); PI0 served by `i4h_tasks.openpi_pi0.serve` with `i4h_arena.policies.pi0.LiverScanPi0Policy`; the rule-based `i4h_arena.policies.scan.ProbeSweepPolicy`; `record_demos.py` keyboard teleop; `replay_demos.py`; and the e2e loop in `scripts/e2e/run.sh`.
+- Surgical workflows use i4h Numerical Sim. Choose `ThreePsmChole` for keyboard or MiniMou exploration and `LiverReachRetract` for liver retraction.
+- Endoluminal: `endoluminal_navigation` and `endoluminal_navigation_arm` as `EndoluminalNavigation` and `EndoluminalNavigationArm` on `--presets newton`; `i4h_arena.policies.catheter.CatheterSweepPolicy`, `FluoroscopyCArmSweepPolicy`, the `catheter_keyboard` device, the scene's `--patient_twin` flag, and GR00T N1.7 `catheter_navigation`.
+- Tablecloth: `spread_tablecloth_g1` and `spread_tablecloth_h2` as `G1Tablecloth` and `H2Tablecloth` on `--presets newton`; XR teleop through Isaac Teleop, replay, and `HoldPolicy` inspection.
 
-- Scissor SO-ARM: inline `InteractiveSceneCfg` in `arena/assets/scissor_pick_and_place.py`, wrapped by `ConfigAsset` and returned by `make_scissor_pick_and_place_scene_assets()`. Robot/cameras come from `SoArm101Embodiment`; the robot is not listed in the scene asset names.
-- G1 locomanip: env classes extend `HumanoidEnvironmentBase`, fetch registered assets via `self.asset_registry.get_asset_by_name(...)`, and use G1 WBC/head-camera policy IO from the locomanip stack.
-- Assemble trocar: G1 plus dex hands, inference-only. Do not add training hooks unless the codebase grows supported training for it.
-- Ultrasound: Franka-style arm and `openpi_pi0`; inspect its YAML/task/runtime before changing camera or dataset fields because it does not follow the G1 GR00T modality pattern.
+Confirm these families in `docs/workflows/` and `arena/i4h_arena/scenes/manifest/`; manifests and pages may evolve.
 
-## Load Order for Env Code Work
+## Validation order
 
-1. Selected env YAML in `workflows/agentic/config/environments/`.
-2. Selected source env class in `arena/arena/environments/`.
-3. Selected assets file and constants in `arena/arena/assets/`.
-4. Selected task file in `arena/arena/tasks/`.
-5. Selected runtime in `arena/arena/runtimes/`.
-6. Matching policy stack files in `workflows/agentic/policy/<stack>/` and `workflows/agentic/policy/policy_routing.py` when policy dispatch changes.
+This router does not run checks. `TESTING.md` lists them, and `i4h-workflow-setup` or the stage skill that changed code runs them: `python3 scripts/run_tests.py --suite light`, then `arena/.venv/bin/python -m pytest arena/tests/test_scene.py -q`.
 
-Do not infer APIs from names alone. Read the closest existing implementation first, then fork and make minimal changes.
-
-## Registration Checks
-
-Use these before claiming a new or modified env is wired correctly:
-
-```bash
-workflows/agentic/policy/run.sh --list-envs
-workflows/agentic/arena/run.sh --env <env> --dry-run
-workflows/agentic/policy/run.sh --env <env> --dry-run
-python -m py_compile <changed-python-files>
-```
+The light suite covers contracts, manifests, and layering without Isaac Sim; `arena/tests/test_scene.py` checks that every scene is an Arena environment named after it. Run focused tests in each owning component environment. For scene, asset, or task changes, finish with a visible policy-runner run (`--viz kit`) of every affected policy or device; `HoldPolicy` viewing proves only a stationary layout.

@@ -1,116 +1,124 @@
 ---
 name: i4h-workflow-dataset-convert
-version: "0.6.0"
-description: Convert an agentic HDF5 recording into a LeRobot dataset (parquet, meta, videos). Use when asked to convert HDF5, prepare for training, or export to LeRobot; not for viewing — use [[i4h-lerobot-viz]].
+description: Convert Isaac Lab HDF5 recordings of i4h workflows to LeRobot datasets for training or browser inspection. Use for conversion; do not use for replay, augmentation, or raw-data repair.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs the tools/dataset CLI with uv and writes a new LeRobot dataset under runs/.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
+  version: "0.8.0"
+  verification-request: "2026-09-15"
   tags:
     - isaac-for-healthcare
     - i4h
     - dataset
+    - hdf5
     - lerobot
-    - conversion
 ---
 
-# i4h Workflow — Convert Dataset
+# Convert Workflow HDF5 to LeRobot
 
 ## Purpose
 
-Convert an agentic HDF5 recording into a LeRobot dataset (parquet + meta + videos). Use when the user asks to convert HDF5, prepare for training, or export to LeRobot.
+Preserve recorded actions, state, cameras, task text, and embodiment labels in a local LeRobot dataset with `tools/dataset`.
 
-## Base Code
-
-These steps drive the i4h-workflows base code (the `workflows/agentic/` tree). To reuse an existing checkout, set `I4H_WORKFLOWS` to its path (no clone happens). Otherwise this resolves the current repo, or clones to `~/i4h-workflows` — pick that default without prompting. Run every command below from the resolved root:
+The core command, run only after the steps below resolve its inputs:
 
 ```bash
-# Resolve the i4h-workflows base code (provides workflows/agentic/).
+uv run --project tools/dataset i4h-dataset convert "$HDF5_PATH" "$DATASET_DIR" \
+  --robot <embodiment> --repo-id "local/<name>" --successful-only --task "<instruction>"
+```
+
+## Instructions
+
+1. Locate the checkout (or use `i4h-workflow-setup` first) and select the source HDF5 recordings.
+2. Resolve the workflow, embodiment, task text, and any patient twins.
+3. Run conversion for the selected successful episodes.
+4. Inspect metadata, parquet, videos, and feature widths.
+
+## Resolve and inspect
+
+```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/workflows/agentic" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/i4h-workflows}"
-  [ -d "$ROOT/workflows/agentic" ] || git clone https://github.com/isaac-for-healthcare/i4h-workflows "$ROOT"
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
 fi
-export I4H_WORKFLOWS="$ROOT"; cd "$ROOT"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
+export I4H_WORKFLOWS="$ROOT"
+cd "$ROOT" || exit 2
+find runs -name '*.hdf5' -type f -printf '%T@ %p\n' | sort -nr | head
+HDF5_PATH=/absolute/path/to/recording.hdf5
+uv run --project tools/dataset i4h-dataset inspect "$HDF5_PATH"
+uv run --project tools/dataset python -c 'import h5py, json, sys; d = h5py.File(sys.argv[1], "r")["data"]; print(json.loads(d.attrs["env_args"]).get("env_name")); demo = d[next(iter(d))]; print(sorted(demo)); print(sorted(demo.get("obs", {})))' "$HDF5_PATH"
 ```
 
-## Basics
+Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
-- Use the same `--env` that produced the HDF5.
-- **Env config (source of truth):** `workflows/agentic/config/environments/<env>.yaml` supplies the robot, task, cameras, and `dataset.*` (action/state names, splits, modality) converter defaults.
-- Output goes to `HF_LEROBOT_HOME/<repo-id>`.
+Use the explicit or current-chain recording; otherwise select the newest plausible HDF5 and state that choice. The second command prints the scene name `record_demos.py` stores in `env_args` (empty for policy-runner recordings, so take the scene from the run context), then one demo's datasets and observations. Map the scene to its workflow with `docs/workflows/<specialty>.md`.
 
-## Run
+Take `--robot` from the `embodiment` of the policy task the dataset will train, `tasks/<stack>/i4h_tasks/<stack>/manifest/<task>.yaml`, or else from the scene manifest `arena/i4h_arena/scenes/manifest/<scene>.yaml`. Take `--task` from that task manifest's `prompt`, or its `summary` when it has none, as `scripts/e2e/run.sh` does, unless the user supplies the instruction. The embodiment manifest `arena/i4h_arena/embodiments/manifest/<robot>.yaml` names the columns. Do not assume state width equals action width; the converter derives both from the recording.
 
-Run the steps below in order. Each step is a separate bash call; variables persist in the local agent's tmux session.
+The converter reads state from `obs/joint_pos`, which every i4h embodiment records into a dataset, and stores the action as the state for a demo without it. Check the printed datasets and report a missing `obs/joint_pos` rather than presenting the action copy as measured state.
 
-### Step 1 — setup and resolve HDF5
+## Convert
 
 ```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-ENV_ID=scissor_pick_and_place
-RUNS_ROOT="${REPO_ROOT}/workflows/agentic/runs"
-
-# Point HDF5_PATH at a real recording (absolute path). Recordings come from teleop, mimic, or
-# validate (which writes data/verify.hdf5 under each runs/eval_* dir). List candidates newest-first:
-#   find "${RUNS_ROOT}" -name '*.hdf5' -printf '%TY-%Tm-%Td %TH:%TM  %p\n' | sort -r | head
-HDF5_PATH="${HDF5_PATH:-}"
-if [ ! -f "${HDF5_PATH}" ]; then
-  echo "convert: set HDF5_PATH to an existing .hdf5 (got '${HDF5_PATH:-<unset>}'). Candidates:" >&2
-  find "${RUNS_ROOT}" -name '*.hdf5' -printf '%TY-%Tm-%Td %TH:%TM  %p\n' 2>/dev/null | sort -r | head
-  exit 1
-fi
-
-RUN_DIR="${RUNS_ROOT}/convert_${ENV_ID}_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "${RUN_DIR}/logs"
-ln -sfn "${RUN_DIR}" "${RUNS_ROOT}/.latest"
-export HF_LEROBOT_HOME="${RUN_DIR}/lerobot"
+RUN_DIR="$(pwd)/runs/<workflow>/$(date +%Y%m%d_%H%M%S)"
+DATASET_DIR="$RUN_DIR/lerobot/local/<name>"
+mkdir -p "$(dirname "$DATASET_DIR")"
+[ ! -e "$DATASET_DIR" ] || { echo "Destination already exists: $DATASET_DIR" >&2; exit 2; }
+uv run --project tools/dataset i4h-dataset convert \
+  "$HDF5_PATH" "$DATASET_DIR" \
+  --robot <embodiment> \
+  --repo-id "local/<name>" \
+  --successful-only \
+  --task "<instruction>"
 ```
 
-### Step 2 — convert
+The converter records the repo id as `repo_id` in `meta/info.json`, and `tools/dataset/scripts/viz.sh` shows it. Without `--repo-id` it records the id viz.sh derives from the directory (`local/<name>`). Trainers still find the dataset by its path (openpi names it `<parent>/<name>`), so keep the `.../lerobot/local/<name>` directory paired with `--repo-id local/<name>`. The converter warns when the two differ.
 
-```bash
-"${REPO_ROOT}/workflows/agentic/dataset/run.sh" \
-  --env "${ENV_ID}" \
-  --hdf5-path "${HDF5_PATH}" \
-  --repo-id "local/${ENV_ID}" \
-  --video-codec h264 \
-  --overwrite \
-  2>&1 | tee "${RUN_DIR}/logs/convert.log"
-```
+Pass several recordings before the output path to write one dataset with shared normalization statistics; they must come from the same embodiment. Use `--fps` or `--skip-frames` only when the user requests it or source metadata justifies it. Keep the default H.264 video codec for compatibility with GR00T's decord loader; select another `--video-codec` only when the target consumer requires it.
 
-## Notes
+Endoluminal embodiments (`catheter`, `franka_catheter`) append five navigation goal columns derived from each demo's `diagnostics/tip_world_m` and the patient twin's route. The converter resolves the patient from native recording provenance or the adjacent `run.json`. Pass `--patient-twin` with one manifest per recording, in source order, to relocate matching manifests or supply anatomy for older recordings without typed provenance. A conflicting explicit anatomy for a typed recording is rejected. Backend and patient provenance are retained in `meta/source_recordings.json`; this does not change the state/action column layout.
 
-- `--video-codec h264` is required. The converter's default AV1 codec breaks GR00T's `decord` video reader at finetune time.
-- Scissor SO-ARM generates `meta/modality.json` from YAML splits and does not need `dataset.modality_template_path`.
-- G1 locomanip and assemble-trocar use `dataset.modality_template_path` from the env YAML.
-- All camera streams are resized to the env YAML `policy.image_size` (override with `--image-size H W`), normalizing mixed-resolution cameras (e.g. head cam + overview cam) to the one size the modality config expects.
+Conversion writes aggregate `meta/stats.json` for downstream policy loaders. It writes GR00T's semantic `meta/modality.json` when the embodiment manifest's `state_split` and `action_split` tile the converted widths, or for `--robot g1` with 43-D state and 50-D action (a camera recorded as `robot_head_cam` or `head` is renamed `ego_view`). A descriptor whose declared splits do not match the recording fails before any video is encoded. `--g1-wbc-policy-actions` maps a 23-D G1 keyboard recording (made with `--embodiment g1_locomanip_wbc_pink`) plus 43-D measured `obs/joint_pos` to the 50-D G1 policy action; it fails when that state is missing.
 
 ## Verify
 
-- `${HF_LEROBOT_HOME}/local/${ENV_ID}/meta/info.json` exists.
-- Log reports the saved episode count.
-- Per-episode video files are present under `${HF_LEROBOT_HOME}/local/${ENV_ID}/`.
+Require:
 
-## Prerequisites
+- `meta/info.json`
+- `meta/info.json` `repo_id` equals the intended id
+- `meta/stats.json`
+- `meta/modality.json` when the target trainer requires semantic modality slices
+- episode parquet data
+- video files for every recorded camera
+- converted episode count matching the selected successful sources
+- action/state feature widths and names matching the recording plus embodiment descriptor, and state taken from `obs/joint_pos`
 
-- Workflow set up via [[i4h-workflow-setup]] (the `.venv` must exist).
-- An existing HDF5 recording to convert (set `HDF5_PATH` to an absolute path; the Run block lists candidates if it's unset or wrong).
-- The same `--env` that produced the HDF5 (its YAML supplies robot, task, camera, modality, and converter defaults).
-- `HF_LEROBOT_HOME` set to the output location for `<repo-id>`.
-
-## Limitations
-
-- `--video-codec h264` is required; the converter's default AV1 codec breaks GR00T's `decord` reader at finetune time.
-- All camera streams are resized to the env YAML `policy.image_size` (override with `--image-size H W`).
-- G1 locomanip and assemble-trocar require `dataset.modality_template_path` from the env YAML; scissor SO-ARM generates `meta/modality.json` from YAML splits.
+Treat missing inputs or zero converted episodes as failure. If conversion leaves a partial destination, quarantine or remove that exact incomplete directory before retrying; never report it as usable.
 
 ## Troubleshooting
 
-- **Error:** `.venv` not found / module import fails - Cause: workflow not set up. Fix: run [[i4h-workflow-setup]] first.
-- **Error:** input HDF5 not found - Cause: wrong or missing `--hdf5-path`. Fix: point `HDF5_PATH` at an existing recording.
-- **Error:** `decord` fails to read video at finetune time - Cause: dataset written with the default AV1 codec. Fix: re-convert with `--video-codec h264`.
-- **Error:** missing/incorrect modality config - Cause: wrong `--env`, so robot/task/camera/modality defaults do not match the HDF5. Fix: use the same `--env` that produced the recording.
+On dimension errors, resolve the source workflow and embodiment again. On missing videos, confirm the recording holds `obs/<camera>` frames; a camera scene recorded without `--enable_cameras` has none. On a patient-twin error, pass one existing `--patient-twin` per recording, and confirm each demo has `diagnostics/tip_world_m`.
 
-## Final Response
+## Prerequisites
 
-Report source HDF5, dataset path, repo id, episode count, skipped or failed episodes.
+Require `./setup.sh` to have built `tools/dataset`, a readable HDF5 recording, its embodiment manifest, and, for endoluminal recordings, the patient twin each was recorded with.
+
+## Limitations
+
+Conversion cannot reconstruct missing cameras, actions, state, task text, goal diagnostics, or successful episodes.
+
+## Examples
+
+- `Convert my scissor pick-and-place recording into a LeRobot dataset.` → resolve `so101` and the task prompt from the scissor task manifest, convert successful episodes, and verify metadata, parquet, and the `room` and `wrist` videos.
+
+## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
+Report source HDF5 and workflow, embodiment, task text, state source, patient twins when used, source/converted/skipped counts, action/state widths, output directory and repo id, aggregate-stats/modality/parquet/video checks, and any missing modality or state.

@@ -1,125 +1,116 @@
 ---
 name: i4h-workflow
-version: "0.6.0"
-description: Overview of `workflows/agentic/` (IsaacLab-Arena + GR00T/openpi). Use when the user asks what i4h workflow is, what's supported, or where to start.
+description: Orient users to the i4h IsaacLab-Arena workflows and route them to the correct stage skill. Use for architecture, support, or where-to-start questions; do not use to execute a known stage.
+compatibility: Read-only. Reads files in an existing i4h-workflows checkout; it does not clone, install, or run repository scripts or tests, and routes a missing checkout to i4h-workflow-setup.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
+  version: "0.8.0"
+  verification-request: "2026-09-15"
   tags:
     - isaac-for-healthcare
     - i4h
-    - agentic-workflow
     - robotics
-    - overview
+    - onboarding
 ---
 
-# i4h Agentic Workflow
+# i4h Workflows
 
 ## Purpose
 
-Orient on the agentic workflow before touching a specific stage: which envs/robots/policies are supported, how the `workflows/agentic/` subprojects fit together, and which per-stage skill to invoke next. This skill routes — it runs no pipeline stage itself.
+Orient the user from live repository facts, then hand execution to the narrowest stage skill.
 
-## Base Code
+## Instructions
 
-These steps drive the i4h-workflows base code (the `workflows/agentic/` tree). To reuse an existing checkout, set `I4H_WORKFLOWS` to its path (no clone happens). Otherwise this resolves the current repo, or clones to `~/i4h-workflows` — pick that default without prompting. Run every command below from the resolved root:
+1. Locate an existing checkout; if there is none, route to `i4h-workflow-setup` and stop.
+2. Read `AGENTS.md`, `DESIGN.md`, the live workflow tables in `docs/workflows/`, and the declarations in `workflows/`.
+3. Use only current architecture facts in the answer.
+4. Use the narrowest stage skill for execution.
+
+## Locate the checkout
 
 ```bash
-# Resolve the i4h-workflows base code (provides workflows/agentic/).
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/workflows/agentic" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/i4h-workflows}"
-  [ -d "$ROOT/workflows/agentic" ] || git clone https://github.com/isaac-for-healthcare/i4h-workflows "$ROOT"
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
 fi
-export I4H_WORKFLOWS="$ROOT"; cd "$ROOT"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: route to i4h-workflow-setup" >&2; exit 2; }
+echo "$ROOT"
 ```
 
-## Basics
+This router only reads files under `$ROOT`. A hosted copy may run outside the base repository, so never assume the current directory contains `arena/i4h_arena/scenes/manifest`. When no checkout is found, do not clone one: `i4h-workflow-setup` resolves or clones the repository and installs its environments.
 
-- Env YAMLs at `workflows/agentic/config/environments/<env>.yaml` are the source of truth.
-- Each pipeline stage has its own skill. Compose them or use [[i4h-workflow-e2e]] for full runs.
-- For env authoring or scene-edit source changes, load `skills/i4h-workflow/references/repo-map.md` before generating code.
+## Inspect before answering
 
-## Supported Envs
-
-Fallback when `--list-envs` fails (setup incomplete):
-
-| Env | Robot | Policy |
-|---|---|---|
-| `scissor_pick_and_place` | SO-ARM 101 | GR00T N1.5 (N1.7 alternative) |
-| `locomanip_tray_pick_and_place` | Unitree G1 | GR00T N1.6 (shared `policy.locomanip.*`) |
-| `locomanip_push_cart` | Unitree G1 | GR00T N1.6 (shared `policy.locomanip.*`) |
-| `assemble_trocar` | Unitree G1 + Dex hands | GR00T N1.5 (inference-only) |
-| `ultrasound_liver_scan` | Franka-style arm | openpi PI0 |
-| `surgical_reach_psm` | dVRK PSM | GR00T N1.5 or scripted state machine |
-| `surgical_reach_dual_psm` | dVRK dual PSM | GR00T N1.5 or scripted state machine |
-| `surgical_reach_star` | STAR | GR00T N1.5 or scripted state machine |
-| `surgical_lift_block` | dVRK PSM | GR00T N1.5 or scripted state machine |
-| `surgical_lift_needle` | dVRK PSM | GR00T N1.5 or scripted state machine |
-| `surgical_lift_needle_organs` | dVRK PSM | GR00T N1.5 or scripted state machine |
-
-## Run
-
-Run the step below before answering. Each step is a separate bash call; variables persist in the local agent's tmux session.
-
-### Step 1 — list supported envs
+Read `$ROOT/AGENTS.md` and `$ROOT/DESIGN.md` for architecture and `skills/i4h-workflow/references/repo-map.md` for ownership. Discover current support from the files instead of copying a static table:
 
 ```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-"${REPO_ROOT}/workflows/agentic/policy/run.sh" --list-envs
+ls "$ROOT"/docs/workflows "$ROOT"/workflows/*/*.yaml
 ```
 
-If the command fails, use the **Supported Envs** fallback table above.
+Each `workflows/<specialty>/<workflow>.yaml` is a workflow id, such as `scissor_pick_and_place`; its `scene:` key names the scene, such as `soarm_scissors`, and its `modes:` keys the declared modes. Every workflow also supports the built-in `idle`, `live`, and `replay` modes: `Workflow.mode_names()` in `$ROOT/scripts/run_workflow.py` adds them to `./run.sh list`. Read that source when checking built-in support; do not execute it. The Workflows table of each `docs/workflows/<specialty>.md` page adds the environment class, such as `SoarmScissors`, and describes the policies and teleoperation devices. Map a natural-language name to the workflow id first, then to its mode.
 
-## Subprojects
+Reading these files needs no component environment. If `arena/.venv` is missing, report that running a workflow needs setup and route to `i4h-workflow-setup`.
 
-| Directory | Purpose |
+## Explain the design
+
+Keep the summary precise:
+
+- A scene owns the simulated world (assets, cameras, randomization, reset events), its embodiment, and its task, whose success termination is the workflow's success criterion. `arena/i4h_arena/environments.py` exposes every scene manifest as an IsaacLab-Arena external environment under its CamelCase name (`soarm_scissors` → `SoarmScissors`).
+- The scene manifest declares the scene's capabilities and the step budget its workflows were validated with; episodes end on the success termination or time out at that budget.
+- A workflow id is the user-facing name for one environment plus its modes, declared as data in `workflows/<specialty>/<workflow>.yaml`: per mode, the Arena policy, the policy server, or the teleoperation devices. `./run.sh <workflow> --<mode>` runs the Arena or Isaac Lab tool for it, and `./run.sh show` prints the command; there is no workflow engine or workflow module.
+- Policies are IsaacLab-Arena `PolicyBase` classes. Rule-based controllers and remote-policy clients live in `arena/i4h_arena/policies/`; Arena also provides its own, such as `zero_action`, `rsl_rl`, and its GR00T client. Arena's policy runner steps the environment and writes per-episode results.
+- Foundation-model checkpoints run out of process, each in its policy stack's own environment under `tasks/<stack>/`, behind a server that an Arena client policy connects to. The simulator environment never imports a policy stack.
+- Teleoperation devices are Isaac Lab `DeviceBase` classes that a scene declares in `env_cfg.teleop_devices`. Isaac Lab's `record_demos.py` and `replay_demos.py` record and replay through Arena's registration callback, and recordings use Isaac Lab's recorder and HDF5 dataset format.
+- Online RL in `rl/` is a separate training lifecycle: it owns vectorized stepping and hands a checkpoint back for evaluation under the policy runner.
+- Offline tools in `tools/` (mimic, dataset conversion, annotation, Cosmos, patient twin) remain independent of the simulator.
+- Python owns behavior. Scene, embodiment, and task manifests carry facts across dependency boundaries.
+
+Do not describe the retired i4h runtime (Workflow modules, TaskGraphs, the Engine, its own runner and recorder, or Zenoh). `run.sh` and `stop.sh` remain as thin launchers over Arena's and Isaac Lab's tools; options of the earlier launcher with no equivalent, such as `--attempts` or `--record-failures`, are rejected with what replaces them.
+
+## Route the next action
+
+| Goal | Skill |
 |---|---|
-| `workflows/agentic/arena/` | IsaacLab-Arena envs, scenes, tasks, teleop, record, replay |
-| `workflows/agentic/policy/` | Policy daemons and train dispatchers |
-| `workflows/agentic/dataset/` | HDF5 → LeRobot conversion and visualization |
-| `workflows/agentic/mimic/` | HDF5 trajectory expansion |
-| `workflows/agentic/annotator/` | VLM success labels and filtering |
-| `workflows/agentic/cosmos/` | Optional Cosmos Transfer video augmentation |
-| `workflows/agentic/common/` | Shared config, messaging, robot constants |
+| Install, sync, or repair dependencies | `i4h-workflow-setup` |
+| Create a new blank workflow scene | `i4h-workflow-create` |
+| Edit an existing scene, camera, policy, task, or success rule | `i4h-workflow-scene-edit` |
+| Record demonstrations | `i4h-workflow-dataset-teleop` |
+| Replay HDF5 | `i4h-workflow-dataset-replay` |
+| Augment HDF5 | `i4h-workflow-dataset-mimic` |
+| Grade/filter HDF5 with a VLM | `i4h-workflow-dataset-annotate` |
+| Convert HDF5 to LeRobot | `i4h-workflow-dataset-convert` |
+| Inspect LeRobot in a browser | `i4h-lerobot-viz` |
+| Fine-tune a manifest-backed policy task | `i4h-workflow-finetune` |
+| RL post-train a supported policy in simulation | `i4h-workflow-train-rl` |
+| Run policy or rule-based rollouts | `i4h-workflow-validate` |
+| Profile step time with Nsight Systems and optimize it | `i4h-workflow-profile` |
+| Run the maintained complete pipeline | `i4h-workflow-e2e` |
 
-## Skill Index
-
-| Skill | Purpose |
-|---|---|
-| `i4h-workflow-setup` | Install / sync / check third-party deps |
-| `i4h-workflow-create` | Add a new env |
-| `i4h-workflow-scene-edit` | Edit an existing scene / task / camera |
-| `i4h-workflow-dataset-teleop` | Record human demos |
-| `i4h-workflow-dataset-replay` | Replay HDF5 episodes |
-| `i4h-workflow-dataset-mimic` | Expand HDF5 demos with noise |
-| `i4h-workflow-dataset-annotate` | VLM label / filter episodes |
-| `i4h-workflow-dataset-convert` | Convert HDF5 to LeRobot |
-| `i4h-workflow-finetune` | Train supported envs |
-| `i4h-workflow-validate` | Roll out / evaluate policy checkpoints |
-| `i4h-workflow-e2e` | Run the full pipeline |
-| `i4h-lerobot-viz` | Open the LeRobot HTML viewer |
-
-## Prerequisites
-
-- For any hands-on stage, set up the workflow first — see [[i4h-workflow-setup]] (component venvs and third-party checkouts present).
-- Env YAMLs at `workflows/agentic/config/environments/<env>.yaml` are the source of truth.
-
-## Limitations
-
-- Overview/routing only — each pipeline stage has its own skill; this one performs no recording, training, or rollout.
+`Stop all` is not a routing question and needs no stage skill: follow the stop rules in `AGENTS.md`. From the repository root, stop the runs this agent started: interrupt a foreground run with Ctrl+C and stop a background one with `./stop.sh <workflow>`, which stops its simulator and policy server, and a background trainer with `./stop.sh rl-<workflow>`; `stop.sh` stops only processes still recorded by this checkout. Stop each live scene session that has a `<scene>.pid` file in `.run/local-agent-bridge/` with `./local-agent/bridge.sh stop <scene>`, and anything else this agent started by its recorded PID. Never stop processes by tool or module name, because other sessions run the same tools. Report what was stopped.
 
 ## Troubleshooting
 
-- **Error:** env not found / unsupported — Cause: typo, unregistered env, or setup incomplete. Fix: run `workflows/agentic/policy/run.sh --list-envs`; if that fails, run [[i4h-workflow-setup]] first; otherwise check the **Supported Envs** table.
+If no checkout is found, route to `i4h-workflow-setup`. Check the workflow declarations, `docs/workflows/` pages, and built-in modes in `$ROOT/scripts/run_workflow.py` before reporting a workflow, mode, or device as unsupported.
 
-## Final Response
+## Prerequisites
 
-The response is incomplete unless it includes all three parts below, each separated by a blank line. Do not reply with prose only or run sections together without spacing.
+Require a readable i4h-workflows checkout; `i4h-workflow-setup` creates one.
 
-1. **Orientation** — one short paragraph: env YAMLs, subprojects, sim-to-policy pipeline.
+## Limitations
 
-2. **Supported envs** — heading plus markdown table from Step 1 (`--list-envs` output: env, stack, description) or the **Supported Envs** fallback table.
+This router only reads files. It does not clone, install, author, simulate, process data, train, or evaluate, and it does not run `run.sh` or tests; the stage skills do.
 
-3. **Available skills** — heading plus the full **Skill Index** table copied into the response.
+## Examples
 
-Then (after another blank line) recommend [[i4h-workflow-setup]] if setup is not done, and name one next stage skill matched to the user's goal.
+- `What does the i4h workflow include, and where should I start?` → inspect the live workflow tables and scene manifests, summarize the architecture, and recommend one stage skill.
+
+## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
+Answer with the live workflow list (workflow id → environment), a short architecture summary, and one concrete next skill. If the requested workflow, policy, or device is absent from the `docs/workflows/` pages and scene manifests, say it is unsupported instead of inventing a command.

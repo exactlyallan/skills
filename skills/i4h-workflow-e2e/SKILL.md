@@ -1,123 +1,113 @@
 ---
 name: i4h-workflow-e2e
-version: "0.6.0"
-description: Run the full end-to-end agentic pipeline (record → mimic → annotate → replay → convert → visualize → finetune → validate). Use when asked to run the whole pipeline or do an e2e, smoke, or demo run.
+description: Run the maintained workflow data-to-policy pipeline from recording through checkpoint validation. Use for full end-to-end requests; do not use for one individual stage.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one; i4h-workflow-setup does. Runs scripts/e2e/run.sh, which records, converts, fine-tunes, and validates through the repository's launchers; needs an NVIDIA GPU and the setup environments.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
+  version: "0.8.0"
+  verification-request: "2026-09-15"
   tags:
     - isaac-for-healthcare
     - i4h
-    - agentic-workflow
-    - end-to-end
-    - pipeline
+    - robotics
+    - data-to-policy
 ---
 
-# i4h Workflow — End-to-End
+# Run the Workflow End-to-End Pipeline
 
 ## Purpose
 
-Run the full end-to-end agentic pipeline (record, mimic, annotate/filter, replay, convert, visualize, finetune, validate). Use when the user asks to run the full pipeline, smoke the whole workflow, demo the workflow, or do an e2e run.
+Use the maintained driver so stage resolution, artifacts, logs, and checkpoint handoff stay consistent with the current scene and task manifests.
 
-## Base Code
-
-These steps drive the i4h-workflows base code (the `workflows/agentic/` tree). To reuse an existing checkout, set `I4H_WORKFLOWS` to its path (no clone happens). Otherwise this resolves the current repo, or clones to `~/i4h-workflows` — pick that default without prompting. Run every command below from the resolved root:
+The core command, run only after the steps below resolve its inputs:
 
 ```bash
-# Resolve the i4h-workflows base code (provides workflows/agentic/).
+./scripts/e2e/run.sh --env <workflow>
+```
+
+## Instructions
+
+1. Resolve the base checkout and a workflow the driver supports.
+2. Require a successful driver dry-run.
+3. Execute the maintained driver in the foreground.
+4. Inspect every stage artifact before reporting completion.
+
+## Locate the checkout
+
+```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/workflows/agentic" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/i4h-workflows}"
-  [ -d "$ROOT/workflows/agentic" ] || git clone https://github.com/isaac-for-healthcare/i4h-workflows "$ROOT"
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
 fi
-export I4H_WORKFLOWS="$ROOT"; cd "$ROOT"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
+export I4H_WORKFLOWS="$ROOT"
+cd "$ROOT" || exit 2
 ```
 
-## Basics
+Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
-- **Env config (source of truth):** `workflows/agentic/config/environments/<env>.yaml` — drives every stage for `<env>` (robot, task, policy, cameras, `arena.max_timesteps`, `dataset.*` mappings).
-- Use the e2e script for full pipeline runs.
-- For per-stage work, use the corresponding dataset/finetune/validate skills.
-- `assemble_trocar` is inference-only; the e2e script skips finetune and checkpoint validation for it.
+The driver supports `scissor_pick_and_place` (GR00T N1.5 in `SoarmScissors`, `soarm_scissors`) and `ultrasound_liver_scan` (PI0 in `PandaPhantom`, `panda_phantom`); any other workflow exits with status 2. It reads the embodiment, task text, and trainability from the task manifest and the annotate settings (criterion, cameras, judge, frames, state, min_fraction) from the scene manifest's `annotate` block, falling back to the task text. The dry-run prints the resolved `[e2e] env=... scene=... stack=... task=... robot=... trainable=...` and `[e2e] annotate:` lines.
 
-## Dry Run
+## Dry-run first
 
 ```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-"${REPO_ROOT}/workflows/agentic/scripts/e2e/run.sh" --dry-run --env <env>
+./scripts/e2e/run.sh --env <workflow> --dry-run
 ```
 
-## Run
+Require exit status 0 and inspect every printed command and artifact path. The dry-run executes nothing and creates no directories; it is the source of truth for current stages and backend ownership.
 
-Run the steps below in order. Each step is a separate bash call; variables persist in the local agent's tmux session.
-
-For Claude Code `--print` or any other noninteractive runner, keep Step 2 in the foreground. This is a validation requirement: do not use Claude background tasks, async task mode, Bash background mode, `&`, `nohup`, `tmux`, `disown`, or any detached process/task id, and do not answer that the pipeline is still running. Do not return until `run.sh` exits and you have inspected `logs/SUMMARY.txt` on success, or the failing stage log on failure. Report the run dir, skipped stages, per-stage status, key artifacts, and cleanup/stop status before finishing.
-
-### Step 1 — setup
+## Run in the foreground
 
 ```bash
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
+./scripts/e2e/run.sh --env <workflow>
 ```
 
-### Step 2 — e2e pipeline
+Use `--run-dir` only when the caller needs a specific location; the default is `runs/<workflow>/<YYYYMMDD_HHMMSS>/`. `--headless` runs the record and replay stages without the viewport; checkpoint validation always runs headless. Apply `--skip-mimic`, `--skip-annotate`, `--skip-replay`, or `--skip-viz` only when the user explicitly omits that optional stage or a documented smoke profile requires it. Set `RECORD_EPISODES`, `MIMIC_EPISODES`, `FINETUNE_STEPS`, `FINETUNE_BATCH_SIZE`, or `VALIDATE_EPISODES` (defaults 3, 3, 500, 32, 10) only to honor a requested value.
 
-```bash
-"${REPO_ROOT}/workflows/agentic/scripts/e2e/run.sh" --env <env>
-```
+Fine-tuning needs no Weights & Biases account. The PI0 trainer logs there only with `--wandb` or `train.wandb: true` in its task manifest; the driver passes neither, and the environment does not turn it on.
 
-## Flags
+Keep the driver as this agent's foreground tool call. Do not use a subagent, monitor task, shell backgrounding, `nohup`, `tmux`, or a detached process. Poll until exit.
 
-- `--skip-mimic`, `--skip-annotate`, `--skip-replay`, `--skip-viz`
-- `--from-stage <stage> --run-dir <existing-run>` resumes from a prior run.
-- Policy record/verify stages open the sim window by default. Set `ARENA_HEADLESS=1` before `run.sh` only when the user explicitly asks for headless/no-window execution.
+The driver performs full setup, then owns its stage sequence, run directory, and logs. Its simulator stages run `./run.sh <workflow>`: the policy mode for record and validate, which starts the policy server, waits until it listens on a free port (up to `I4H_SERVER_TIMEOUT_S`, default 3600 s, which covers a first checkpoint download), and stops it after the stage, and `--replay` for replay. The driver stops the annotator's vLLM container only when it started it. Do not replace it with a manually assembled subset.
 
-Stages: `setup record mimic annotate replay convert viz finetune validate summary`.
+## Verify
 
-## Outputs
+On success, inspect the printed summary and artifacts under the run directory:
 
-The script prints `RUN_DIR` and symlinks it to `runs/.latest`. Subdirs:
+- `logs/workflow.log` and the policy-server logs `record/server.log` and `validate/server.log`
+- policy recording `data/recording.hdf5` and per-episode results under `record/outputs/<time>/episode_results_rank0.jsonl`; the recording keeps every episode with its success flag
+- expanded and filtered HDF5 (`data/expanded.hdf5`, `data/filtered.hdf5`) as applicable, with every annotate verdict and the pass count
+- visible replay result when enabled
+- LeRobot metadata, parquet, and videos under `lerobot/local/<workflow>_e2e`
+- visualizer URL/content when enabled; the visualizer stays up after the run, so stop it when the user is done with the printed `tools/dataset/scripts/viz.sh --stop --port <port> --state-dir <run dir>/viz-state` command or `./stop.sh <workflow>`, which also stops the e2e visualizer, and report it in the cleanup state
+- training logs and the exact checkpoint under `checkpoints/` when trainable
+- checkpoint validation recording `validate/verify.hdf5`, its results under `validate/outputs/<time>/episode_results_rank0.jsonl`, and the `[e2e] <k>/<n> validation episodes succeeded` line; the stage passes when at least one episode succeeds, so report `k/n`
 
-- `logs/` — per-stage logs, `workflow.log` (full teed output), and `logs/SUMMARY.txt` (the final summary report)
-- `data/`
-- `lerobot/`
-- `checkpoint/` (trainable envs only)
-
-## Monitor
-
-`run.sh` runs every stage in the foreground and returns only when the whole pipeline ends, so track a long run from a **separate shell** (do not expect to query it from the shell that launched it):
-
-```bash
-tail -f "${REPO_ROOT}/workflows/agentic/runs/.latest/logs/workflow.log"   # live per-stage progress
-cat    "${REPO_ROOT}/workflows/agentic/runs/.latest/logs/SUMMARY.txt"     # final report (once DONE)
-```
-
-## Stop
-
-### Step 3 — stop (if needed)
-
-```bash
-"${REPO_ROOT}/workflows/agentic/stop.sh" all --env <env>
-```
-
-## Prerequisites
-
-- Workflow set up via [[i4h-workflow-setup]] (the `.venv` must exist); `setup` is also the first pipeline stage.
-- A valid `--env` name to drive the run.
-- For per-stage work, use the corresponding dataset/finetune/validate skills instead.
-
-## Limitations
-
-- `assemble_trocar` is inference-only; the e2e script skips finetune and checkpoint validation for it.
-- `checkpoint/` outputs are produced for trainable envs only.
-- Resuming requires both `--from-stage <stage>` and `--run-dir <existing-run>`.
+On failure, stop at the first failed stage, inspect `logs/workflow.log` and that stage's server log, preserve the run directory, and repair the owning stage before rerunning. Do not skip a required failure merely to obtain a green summary. `run.sh` stops each stage's simulator and server when the stage ends or is interrupted. If a stage survives a hard kill of the driver, stop it with `./stop.sh <workflow>`; never stop processes by tool or module name, because other sessions run the same servers.
 
 ## Troubleshooting
 
-- **Error:** `.venv` not found / module import fails - Cause: workflow not set up. Fix: run [[i4h-workflow-setup]] first.
-- **Error:** env not recognized - Cause: wrong `--env` name. Fix: pass a valid env name; dry-run first with `--dry-run --env <env>`.
-- **Error:** resume fails to find prior outputs - Cause: `--from-stage` used without a matching `--run-dir`. Fix: pass `--from-stage <stage> --run-dir <existing-run>`.
-- **Error:** stale processes block a rerun - Cause: a previous pipeline session is still running. Fix: run `stop.sh all --env <env>` before retrying.
+Use the first failed stage and its log to choose the owning stage skill. Preserve the run directory and rerun only after that stage verifies its output.
 
-## Final Response
+## Prerequisites
 
-Report env, run dir, skipped stages, per-stage success/failure, key artifact paths.
+Require a supported workflow plus host, simulator, policy-stack, VLM, dataset, training, and visualization dependencies for every enabled stage.
+
+## Limitations
+
+The pipeline supports only `scissor_pick_and_place` and `ultrasound_liver_scan`; an inference-only task skips fine-tuning and checkpoint validation.
+
+## Examples
+
+- `Run end-to-end smoke pipeline for scissor pick-and-place.` → dry-run, execute the driver, and report each recording-to-validation stage.
+
+## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
+Report workflow, scene, stack/task/embodiment/trainability, dry-run result, run directory, every stage outcome and skip, dataset/visualizer/checkpoint/verification artifacts, validation successes out of episodes, final exit status, and cleanup state.

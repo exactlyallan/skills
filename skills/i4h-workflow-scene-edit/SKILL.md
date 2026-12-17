@@ -1,211 +1,189 @@
 ---
 name: i4h-workflow-scene-edit
-version: "0.7.0"
-description: Edit an env's scene in place — objects, cameras, task, success bounds, randomization. Use when asked to edit a scene or launch/run/open an env in edit mode (`--bridge`), incl. a just-created env.
+description: Edit an existing i4h workflow scene or its policy and task contracts. Use for assets, layout, cameras, randomization, policies, task text, or success rules; do not use to create a new workflow.
+compatibility: Needs an existing i4h-workflows checkout and does not clone one. Edits scene, policy, and task sources; runs ./run.sh, the live Isaac Sim bridge, live_scene_edit.py, authoring_info.py, and repository tests.
 license: Apache-2.0
 metadata:
   author: "Isaac for Healthcare Team <isaac-for-healthcare-support@nvidia.com>"
+  version: "0.8.0"
+  verification-request: "2026-09-21"
   tags:
     - isaac-for-healthcare
     - i4h
-    - agentic-workflow
-    - scene-edit
-    - environment
+    - isaac-sim
+    - scene-authoring
 ---
 
-# i4h Workflow — Scene Edit
+# Edit an i4h Workflow Scene
 
 ## Purpose
 
-Edit an existing env's scene in place via the `--bridge` scene-edit session — move/scale/swap objects, adjust cameras, or tweak task description, success bounds, or randomization. Use when the user asks to edit a scene or to launch/run/open an env in edit mode; for creating a brand-new env see [[i4h-workflow-create]].
+Iterate on an existing scene in one live simulator session, and persist the confirmed state only when explicitly asked to bake, save, or persist.
 
-## Base Code
-
-These steps drive the i4h-workflows base code (the `workflows/agentic/` tree). To reuse an existing checkout, set `I4H_WORKFLOWS` to its path (no clone happens). Otherwise this resolves the current repo, or clones to `~/i4h-workflows` — pick that default without prompting. Run every command below from the resolved root:
+The core command, run only after the steps below resolve its inputs:
 
 ```bash
-# Resolve the i4h-workflows base code (provides workflows/agentic/).
+./local-agent/bridge.sh start <scene>
+arena/.venv/bin/python scripts/live_scene_edit.py set-transform --prim-path <prim> --position=<x,y,z>
+```
+
+## Instructions
+
+1. Locate the checkout (or use `i4h-workflow-setup` first) and inspect target ownership.
+2. Start or reuse one bridge-backed live-authoring session by default and capture a visible baseline.
+3. Read the minimal upstream guidance and apply each requested edit as its own observable live-stage transaction without changing source.
+4. On an explicit bake/save/persist instruction, export the accumulated live state, inspect its resolved authoring facts, and have the coding agent edit the smallest owning sources.
+5. Keep the session running for further prompts until the user explicitly says stop or exit.
+6. Run static, persisted-visible, and affected dynamic validation when baking.
+
+## Resolve and inspect
+
+Check an existing checkout's origin and working-tree changes before executing its scripts. Honor any requested revision and preserve local changes.
+
+```bash
 ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"
-if [ ! -d "$ROOT/workflows/agentic" ]; then
-  ROOT="${I4H_WORKFLOWS:-$HOME/i4h-workflows}"
-  [ -d "$ROOT/workflows/agentic" ] || git clone https://github.com/isaac-for-healthcare/i4h-workflows "$ROOT"
+if [ -z "${I4H_WORKFLOWS:-}" ] && [ ! -d "$ROOT/arena/i4h_arena/scenes/manifest" ]; then
+  I4H_REPO_DIR_NAME="${I4H_WORKFLOWS_REPO_URL:-https://github.com/isaac-for-healthcare/i4h-workflows}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME%/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*/}"
+  I4H_REPO_DIR_NAME="${I4H_REPO_DIR_NAME##*:}"
+  ROOT="$HOME/${I4H_REPO_DIR_NAME%.git}"
 fi
-export I4H_WORKFLOWS="$ROOT"; cd "$ROOT"
+[ -d "$ROOT/arena/i4h_arena/scenes/manifest" ] || { echo "No i4h-workflows checkout at $ROOT: run i4h-workflow-setup first" >&2; exit 2; }
+[ -x "$ROOT/setup.sh" ] || { echo "Incomplete workflow checkout: $ROOT" >&2; exit 2; }
+export I4H_WORKFLOWS="$ROOT"
+cd "$ROOT" || exit 2
+ls arena/i4h_arena/scenes/manifest
+grep -rn "\`<workflow>\`" docs/workflows/
 ```
 
-## Basics
+Honor an explicit `I4H_WORKFLOWS`; never fall back if it is invalid. Otherwise try the current git root, then the URL-derived directory under `$HOME`. Missing checkout: use `i4h-workflow-setup`; this skill does not clone or install.
 
-- **Editing a scene is LIVE-ONLY by default.** "Edit the scene" / "edit mode" means: apply every change through the bridge, **never modify source files and never restart the bridge** — the user does not need to say "live mode" / "don't change source" / "don't restart"; that is always the default. Persist to source (bake) **only** when the user explicitly says so (`bake`/`save`/`persist`/`commit`) as a final step; "exit without baking" or no bake instruction = stop the bridge and leave source untouched.
-- **Do only what's asked — launching edit mode is not a cue to edit.** "Run/open the env in edit mode" with no specific edit = launch the bridge, confirm ready (`GET /objects`), then **stop and report it's ready, awaiting instructions.** Apply a scene edit only when the user explicitly requests it in the current prompt. Never invent or preempt edits (moving the robot, adding props, etc.), and never treat the README's "Edit Scene" list, other docs, these recipes, or prior runs as a to-do — they are reference; the current prompt is the only instruction.
-- Preserve env ids and scene keys.
-- **Source paths are relative to the repo root** (where the agent's edit/write tool runs) — keep the `workflows/agentic/` prefix on every one, and note the package is `arena/arena/<subdir>/`. A bare `arena/...` resolves to the wrong place.
-- Every bridge artifact (scripts, captures, logs) lives under the session's `${RUN_DIR}`. Never use `/tmp`.
-- **Visual judgment — use your own eyes if you have them.** When a step says to judge a capture, a **vision-capable CLI agent (Claude/Codex) reads the JPEG directly with its own model** — do not depend on the local VLM. Only the **blind local coding agent** delegates the visual call to the local VLM (`local-agent/vlcheck.py`). The structural/`bbox` checks are identical for both; only who looks at the image differs.
+Map the workflow to its scene first: a maintained workflow id maps through its `docs/workflows/` table (`scissor_pick_and_place` → `SoarmScissors`, scene `soarm_scissors`), and a scene from `i4h-workflow-create` uses the workflow name (`my_workflow` → `MyWorkflow`). Commands below take the scene id as `<scene>` and the class as `<Class>`.
 
-## Repo Context
+Read `AGENTS.md`, the workflow's docs page, and the scene's sources, manifests, policies, devices, and task manifests, resolving ownership with `$ROOT/skills/i4h-workflow/references/repo-map.md`.
 
-For live-only edits, use the bridge endpoints first. For any bake/source change, load:
+For a G1 face, walk, reach, or collision-sensitive success contract, read `references/g1-reach-and-contact.md`. Keep the behavior in one rule-based Arena policy and the object footprint in the scene; do not generate workflow-specific locomotion modules or hardcode object extents in a policy or termination.
 
-- `skills/i4h-workflow/references/repo-map.md` for env file ownership and pattern families.
-- `skills/i4h-workflow-scene-edit/references/scene-edit-patterns.md` for bake targets, readiness rules, and camera touchpoints.
-- `skills/i4h-workflow-scene-edit/references/asset-snippets.md` when adding, moving, resizing, or replacing assets.
-- `skills/i4h-workflow-scene-edit/references/camera-snippets.md` when adding a camera that should render, record, or feed policy/training.
-- `skills/i4h-workflow-scene-edit/references/bake-checklist.md` when the user says bake/save/persist/commit.
+A rule-based Task or run-mode request means making the environment runnable that way: rule-based is an Arena `PolicyBase` in `arena/i4h_arena/policies/`; teleop is an Isaac Lab device in `teleop_devices`; a trained policy is a stack task manifest plus an Arena client (for GR00T N1.6, `Gr00tRemoteClosedloopPolicy` with a config like `tasks/gr00t_n16/config/g1_locomanipulation.yaml`); an RSL-RL checkpoint runs with Arena's `rsl_rl` once the scene offers the trainer's observations, like `ultrasound_probe_reach` behind `--rl_observations`. Add only what was requested; an untrained policy is structurally valid, never rollout-validated.
 
-Then inspect the target env's YAML, env class, assets, task, and runtime files before modifying source.
+An open/view request without an edit means a visible `./run.sh <workflow>` run, which holds the robot still; do not invent source changes. An edit-scene request always means start or reuse the live bridge session unless the user explicitly requests offline/no-live operation. Live authoring is the default and does not require confirmation. “Save,” “persist,” or “bake” means serialize the accumulated live-stage edits into their owning sources; without one of those words, leave source untouched. “Stop” or “exit” closes the session; if persistence was not requested, discard the live-only edits. Do not stop merely because one edit prompt completed.
 
-## Edit Lifecycle
+Before adding or resizing an asset that already appears in a maintained scene, read `references/existing-scene-assets.md`. Reuse its known USD identity, authored scale, support height, physics role, and embodiment convention instead of rediscovering them from the raw USD. Treat owning Python as source of truth and use visual-language inspection only for bounded scene-specific refinement after the known baseline is visible.
 
-For a normal interactive edit prompt, use exactly **one** sim/bridge window: launch or reuse one bridge, perform all requested live edits in that session, collect bake state/snippets if needed, stop that bridge once, and then write source from the collected state. Do not stop/relaunch Isaac between edits, and do not run a fresh-source validation relaunch unless the user explicitly asks for validation/onboarding/readiness checks.
+## Establish a visible baseline
 
-1. **Live.** Apply each edit through the bridge HTTP API in the same bridge session. Capture the viewport after task-relevant changes.
-2. **Bake.** Persist live state into source files only when the user explicitly says "bake", "save", "persist", or "commit to source". First collect the live state/snippets from the running bridge (`GET /object`, `POST /bake`, captures, camera pose notes), then stop the bridge once and write source from that collected state.
-3. **Exit.** The **only** way to stop the bridge is to stop the arena: `workflows/agentic/arena/stop.sh --env <env>`. Do **not** kill the Isaac/bridge process, send Ctrl-C, or `curl` a made-up `/stop`/`/shutdown` (there is none). "Exit without baking" = run that one command (no source writes, no `/bake`).
-4. **Validate only when asked.** Fresh-source validation (`local-agent/validate-bake.sh <env>`) intentionally stops any bridge and launches a new sim window. Run it only for explicit validation/onboarding/ready-to-commit work, and tell the user before doing so.
-
-While the bridge is running, do not modify `workflows/agentic/arena/arena/assets/<env>.py`, `workflows/agentic/arena/arena/tasks/<env>.py`, the env class, runtime, or env YAML. Source writes happen after the needed bridge state is collected and the bridge has been stopped.
-
-When a specific live edit returns an error, report the exact request payload and error to the user. Do not restart the bridge as a fallback.
-
-## Launch
-
-The bridge is a **long-running foreground** process: running it inline blocks a one-shot shell forever (and the bridge dies with the call), so it must be launched **detached** and then polled for ready. Each step below is a separate bash call; variables persist in the local agent's tmux session.
-
-### Local agent — one command
-
-`./local-agent/bridge.sh start <env>` does setup + detached launch + wait-for-ready and prints `RUN_DIR=...` (and the helper paths). Run it **plainly** (it takes minutes — no short `timeout`). Stop later with `./local-agent/bridge.sh stop <env>`.
-
-### Manual (portable) form
+Open the existing scene as one persistent live-authoring session through the bridge:
 
 ```bash
-# Step 1 — setup
-REPO_ROOT="${I4H_WORKFLOWS:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -d "$REPO_ROOT/workflows/agentic" ] || REPO_ROOT="$HOME/i4h-workflows"
-ENV_ID=<env>
-RUNS_ROOT="${REPO_ROOT}/workflows/agentic/runs"
-RUN_DIR="${RUNS_ROOT}/scene_edit_${ENV_ID}_$(date +%Y%m%d_%H%M%S)"
-mkdir -p "${RUN_DIR}/logs" "${RUN_DIR}/scripts" "${RUN_DIR}/captures"
-ln -sfn "${RUN_DIR}" "${RUNS_ROOT}/.latest"
-
-# Step 2 — launch DETACHED (never foreground / never `| tee` inline — that blocks), then wait
-"${REPO_ROOT}/workflows/agentic/arena/run.sh" ensure-bridge \
-  --env "${ENV_ID}" \
-  --log "${RUN_DIR}/logs/bridge.log"
-BRIDGE_URL="$("${REPO_ROOT}/workflows/agentic/arena/run.sh" bridge-url --env "${ENV_ID}")"
-curl -fsS "${BRIDGE_URL}/health" >/dev/null
+I4H_RUN_DIR="$(pwd)/runs/<scene>/$(date +%Y%m%d_%H%M%S)"
+./local-agent/bridge.sh start <scene> "$I4H_RUN_DIR"
 ```
 
-Once ready, `GET "${BRIDGE_URL}/objects"` to enumerate scene entities. Stop only via `workflows/agentic/arena/stop.sh --env "${ENV_ID}"` — never by killing the process.
+The bridge runs `./run.sh <scene> --live`, detached: the scene under Arena's policy runner with `HoldPolicy`, visible, and Isaac Sim's Python server on `127.0.0.1:8226`. Within `${I4H_AGENT_BRIDGE_TIMEOUT:-900}` seconds it prints `[bridge] READY`, with the timeline paused so physics stays frozen while edits apply, or `FAILED` with the log tail; give it a covering tool timeout or poll `./local-agent/bridge.sh status <scene>`. The run directory must be under `runs/<scene>/`. A workflow's declaration supplies its launcher options; pass others to `run.sh` after `--`, such as `-- --presets newton`.
 
-## Bridge Endpoints (env-specific port)
+Port 8226 serves one session per host; if it is in use by an unmanaged session, report it instead of stopping someone else's simulator. On a startup failure, report the log and blocker and use the offline fallback only for work already authorized.
 
-Base URL: `BRIDGE_URL="$(workflows/agentic/arena/run.sh bridge-url --env <env>)"`. The port comes from `arena.bridge_port` in `workflows/agentic/config/environments/<env>.yaml` and falls back to `8765`; `--bridge-port` overrides it. JSON responses are either `{"ok": true, "result": ...}` or `{"ok": false, "error": ...}`.
+Once ready, inspect and modify the running stage with `scripts/live_scene_edit.py`, which uses the pinned upstream `isaac-sim-remote` client. Keep every ordinary edit only in that live stage and accumulate later prompts in the same session. Only “bake,” “save,” or “persist” authorizes writing the confirmed live values into source.
 
-| Method + Path | Purpose | Body / Query |
-|---|---|---|
-| `GET /health` | Server readiness + endpoint discovery. | — |
-| `GET /context` | Exec globals, helper names, endpoint inventory. | — |
-| `GET /objects` | List scene entities with `kind` (`articulation` / `rigid` / `camera` / `xform`) and prim path. | — |
-| `GET /object?name=<key>` | Full state for one entity: `xform_ops`, `bbox`, `live` (authoritative PhysX pose), children. | `name=<key>` or `path=<prim_path>` |
-| `GET /cameras` | List live RGB camera outputs. | — |
-| `POST /capture` | Save camera frames and viewport as JPEG. | `{"output_dir": "<abs>", "viewport": true, "cameras": ["<name>", ...]}` |
-| `POST /object/teleport` | Live-set pose for rigid bodies and articulations. | `{"name": "<key>", "translation": [x,y,z], "rotation_wxyz": [w,x,y,z], "zero_velocity": true, "env_index": 0}` |
-| `POST /script` | Run a trusted absolute Python file on Isaac's main loop. Globals: `ctx`, `env`, `app`, `args`, `helpers`, `stage`, `get_stage`. | `{"path": "/abs/path/to/script.py"}` |
-| `POST /bake` | Return Python snippets reflecting the current live xform of named entities. | `{"names": ["<key>", ...]}` |
+## Preserve the live interpreter experience
 
-After a teleport, read the `live` field from `GET /object?name=<key>` to verify. The `bbox` field is USD-derived and may lag a physics step.
+Treat a compound prompt as an ordered stream of edits, not as one batch script. Run one bridge transaction for one user-visible operation, wait for its viewport update, inspect its result, and only then apply the next operation. For example, adding a table, two tools, two trays, and a robot is six live transactions. Never hide all requested edits inside one remote Python file or patch owning source while the user is waiting for the stage to change.
 
-## Edit Matrix
+Use the one-operation helper from the repository root for common edits; `references/live-scene-edit-commands.md` shows each command form (`add-known-asset`, `add-cube`, `scale-by`, `set-transform`, `set-view`, `camera-from-view`, `capture-camera`).
 
-| Edit | Live (bridge) | Bake target |
-|---|---|---|
-| Move/rotate rigid object | `POST /object/teleport` | `workflows/agentic/arena/arena/assets/<env>.py` `init_state.pos`/`rot` |
-| Move/rotate truly-static XformPrim (no physics body anywhere in the USD — lights, decals) | `POST /script` → `xformOp:translate` / `xformOp:orient` | `workflows/agentic/arena/arena/assets/<env>.py` `init_state.pos` |
-| Move/rotate `AssetBaseCfg` whose USD embeds a rigid body (e.g. `SCISSOR_TRAY_USD` trays/fixtures — kinematic **child mesh**) | `POST /script` → `helpers.move("<key>", pos=/dpos=)` — drives the child PhysX body (raw USD writes snap back; see recipe) | `workflows/agentic/arena/arena/assets/<env>.py` `init_state.pos` |
-| Rescale a prim | **Live-added / bridge-spawned prim → re-spawn at the new size** (delete + `CuboidCfg(new).func` + re-rest; see "Resize a live-added prim"). **Do NOT use `xformOp:scale` on it — that scales its *position* (flings it off-screen), NOT its size.** `xformOp:scale` is only for an existing scene-asset prim. | `workflows/agentic/arena/arena/assets/<env>.py` `spawn=...scale` |
-| Move robot stand | `POST /object/teleport name=robot` | `workflows/agentic/arena/arena/environments/<env>_environment.py` `embodiment.set_initial_pose(...)` |
-| Add a new prim | `POST /script` → **`sim_utils.CuboidCfg(...).func(path, cfg)` + `helpers.move(...)`** (see "Add a prim live" recipe) — NOT raw `pxr` USD authoring; a live-added body isn't GPU-simulated, so place it at rest height, don't tensor-query it | `workflows/agentic/arena/arena/assets/<env>.py` + `make_*_scene_assets()` |
-| Toggle gravity | `POST /script` → set `physxRigidBody:disableGravity`; zero `root_lin_vel_w` / `root_ang_vel_w` | `workflows/agentic/arena/arena/assets/<env>.py` `rigid_props.disable_gravity` |
-| Toggle kinematic | `POST /script` → flip `physics:kinematicEnabled` | `workflows/agentic/arena/arena/assets/<env>.py` `rigid_props.kinematic_enabled` |
-| Change mass / collider props | `POST /script` → write `physxRigidBody:*` / `physxCollision:*` | `workflows/agentic/arena/arena/assets/<env>.py` `mass_props` / `collision_props` |
-| Swap a USD reference | `POST /script` → `prim.GetReferences().SetReferences(...)` | `workflows/agentic/arena/arena/assets/<env>.py` `spawn.usd_path` |
-| Add/remove a camera | Use the live bridge to choose the pose from viewport/object state; do not live-register a new IsaacLab sensor. | See "Adding a Camera" — bake **env-locally**, never in the shared embodiment |
-| Change task wording | preview only | env YAML `policy.language_instruction` / `task_description` |
-| Change success rule | `POST /script` → swap term on `env.unwrapped.termination_manager` | `workflows/agentic/arena/arena/tasks/<env>.py` |
-| Change reset randomization range | `POST /script` → mutate `EventTerm.pose_range`; `env.reset()` | `workflows/agentic/arena/arena/tasks/<env>.py` events cfg |
+<!-- markdownlint-disable-next-line MD013 -->
+The helper intentionally accepts one operation per invocation, selects the affected prim, advances visible render updates, and prints the resulting world bounds. Prefer `add-known-asset` for catalogued Healthcare assets: it reuses canonical USD, scale, orientation, physics metadata, attached-camera metadata, embodiment metadata, and expected metric bounds, then rejects a result whose size differs by more than 20%. The `g1` preset must create the standard `head` camera below the live robot preview; treat a missing camera prim as a failed robot edit, activate it, and verify its view before continuing. If no executable preset exists, warm-start from `references/existing-scene-assets.md` and its owning source before using generic `add-usd`. `add-known-asset`, `add-usd`, `add-cube`, and `camera-from-view` tag their prims for deterministic export; pass `--name` or `--alias` when the source/manifest name cannot be derived generically from the prim path. Inspect bounds before continuing. Use `capture-camera` for fast visible camera checks: it activates the requested camera, schedules a synchronous `FileCapture`, advances the renderer, and rejects an absent, empty, or stale output. Do not use the upstream asynchronous viewport screenshot helper in the persistent bridge session. Use `activate-camera` when capture is unnecessary, `inspect` for one-prim verification, and `--help` for the other operations. Use raw `isaacsim_send.py` only for an operation the helper does not support, and still send one observable edit per call; record any untagged prim explicitly when baking.
 
-## Live-Edit Recipes
+Infer ordinary support relationships from the requested workspace and measured bounds. A robot or object intended for a table, cart, tray, pad, or floor must have its lower support bound aligned with that surface and its footprint plausibly contained by it; do not accept a floor-mounted, floating, or visibly interpenetrating placement merely because every named asset is present. Judge those support relationships with `capture-camera ... --check "<bounded rubric>"`, which runs `local-agent/vlcheck.py`, before baking.
 
-Keep `SKILL.md` as the router and load `references/scene-edit-patterns.md` for the detailed bridge recipes. Load `references/asset-snippets.md` for copyable object/asset snippets. The mandatory live-edit rules are:
+Send a short progress update while the scene visibly changes; design the source representation and prepare baking only after the live result exists.
 
-- Rigid bodies and articulations move through `POST /object/teleport`, then verify with the object's `live` pose.
-- Robot stand moves use `POST /object/teleport` with `name=robot`; derive x/y/yaw from the table bbox and current robot pose, keep the current live z, and verify the settled live pose over multiple reads.
-- For G1 or any floating-base robot stand move, an immediate successful teleport is not stability proof. Sample `GET /object?name=robot` for at least 10-15 seconds after the move (for example once per second). Treat continuous z drop, growing roll/pitch, or x/y drift as a fall; if that happens, revert to the last stable pose or adjust target/standoff/yaw and re-test before continuing to camera work or bake.
-- Embedded kinematic `AssetBaseCfg` props/support surfaces use `helpers.move`. Raw USD translation can snap back because PhysX owns the body pose.
-- Live-added bodies must be spawned through IsaacLab cfgs plus `helpers.move`, placed directly at their resting height, and never tensor-queried until a relaunch registers them with the GPU pipeline.
-- Live-added prim resize is delete + re-spawn + re-rest. `xformOp:scale` is only for existing scene assets, not bridge-spawned bodies.
-- Capture after each task-relevant edit and judge the image plus structural state before reporting success.
+## Session lifecycle
 
-## Adding a Camera
+- On every later scene prompt, use `./local-agent/bridge.sh status <scene>` and `rundir <scene>` to find the managed session and its run directory; a listening port alone is insufficient. Reuse that session; do not reset or relaunch the scene unless the requested change requires it.
+- After adding a robot, check each camera its preset attaches (G1: `Robot/Asset/head_link/RobotHeadCam`) with `capture-camera --check`; `export-scene` refuses a robot without that camera or, under the Local Agent, without that check. Bake the registered G1 embodiment with `head` in the scene manifest, or `verify-bake` reports the camera missing.
+- Return control to the user after each prompt while leaving the simulator and bridge running. Baking does not imply stop.
+- On stop/exit, close the session with `./local-agent/bridge.sh stop <scene>`; without a bake, leave source unchanged.
+- Use offline/source-first editing only when the user explicitly disables live mode or the bridge cannot operate; report the blocker first. An offline edit followed by a reopen is not live authoring.
 
-Do not initialize a new IsaacLab `Camera`/`TiledCamera` sensor through a live `/script`. On this workflow, runtime sensor registration can block the Isaac main loop and leave `/script`, `/cameras`, and `/bake` timing out while `/health` still responds. Use the live bridge to inspect objects, verify the current viewport/pose, and choose the camera eye/target. Then bake the camera as an env-local source sensor. Verify the baked camera with `local-agent/validate-bake.sh <env>` plus camera captures only when running the explicit fresh-source validation gate. A temporary USD-only camera prim may be used only to reason about placement; it does not prove downstream policy/dataset readiness. Load `references/camera-snippets.md` for source/YAML/policy/dataset wiring.
+## Use upstream Isaac Sim skills
 
-For "room camera based on current perspective view", treat the viewport as only the first pose guess. Capture the room camera before baking; it must show the main task area and task-relevant objects after all requested edits, including the support surface, robot/table relationship, tools/destinations, and newly added objects. A frame that cuts off the robot body, head/hands, table, trays/tools, or new object at an image edge is a failed candidate; do not call it "whole room" or bake it. If the frame clips or hides those objects, zoom out before baking by moving the camera farther from the task look-at point and/or widening the lens, then capture again and bake only the validated view. Leave extra margin for the baked 4:3 sensor because it can be narrower than a 16:9 viewport capture.
+Read `references/isaacsim-skill-routing.md`, then load only the upstream skills required by the request. State the selection before editing. Use current upstream semantics for generic physics, cameras, sensors, USD, rendering, and spatial reasoning; integrate them through the closest current i4h scene pattern.
 
-For bake, load `references/scene-edit-patterns.md` and apply the camera checklist in one pass: env-local sensor, matching task `observations.policy` term, YAML `zenoh.camera_names`, policy camera list, dataset mapping, and any stack-specific modality config. Never add an env-specific camera to a shared embodiment class, and re-record demos after changing policy/dataset cameras.
+## Iterate live, then let the coding agent bake
 
-## Durable Touchpoints (bake targets)
-
-- `workflows/agentic/arena/arena/environments/<env>_environment.py`: env wiring, robot stand pose.
-- `workflows/agentic/arena/arena/assets/<env>.py`: static scene assets.
-- `workflows/agentic/arena/arena/tasks/<env>.py`: reset randomization, success, task text.
-- `workflows/agentic/arena/arena/runtimes/<env>.py`: runtime-specific camera/state/action logic.
-- `workflows/agentic/config/environments/<env>.yaml`: cameras, policy language, dataset mappings.
-
-## Notes
-
-- `assemble_trocar` is inference-only. Do not add train hooks during a scene edit.
-- If adding/removing cameras, update `policy.data_config`, `dataset.camera_mappings`, and the train modality config together.
-- Scissor SO-ARM generates `meta/modality.json` from YAML splits and does not need `dataset.modality_template_path`. G1 locomanip and assemble-trocar do.
-
-## Verify (after bake)
-
-For a normal interactive "edit, bake, and stop" prompt, do not relaunch Isaac after stopping the edit bridge. Run the cheap static checks and report that fresh-source validation was not run unless requested:
+Apply requested changes through port 8226 first; do not preemptively patch files merely because their eventual owner is known. An edit request ends at the live result: report it and wait. Only when the user's own message asks to bake, save, or persist, record it with `./local-agent/bridge.sh bake <scene> "<their words>"` (the Local Agent refuses export without it), then export the confirmed live values into the session's run directory and resolve the reusable catalog facts without launching another simulator:
 
 ```bash
-python -m py_compile <changed-python-files>
-python - <<'PY'
-import yaml, pathlib
-for p in pathlib.Path('workflows/agentic/config/environments').glob('*.yaml'):
-    yaml.safe_load(p.read_text())
-PY
-workflows/agentic/arena/run.sh  --env <env> --dry-run      # necessary, NOT sufficient
-workflows/agentic/policy/run.sh --env <env> --dry-run
+I4H_RUN_DIR="$(./local-agent/bridge.sh rundir <scene>)"
+
+arena/.venv/bin/python scripts/live_scene_edit.py export-scene \
+  --workflow <scene> \
+  --root-path /World/envs/env_0 \
+  --output-path "$I4H_RUN_DIR/live_scene.json" &&
+arena/.venv/bin/python scripts/authoring_info.py snapshot \
+  <scene> "$I4H_RUN_DIR/live_scene.json"
 ```
 
-For validation, onboarding readiness, ready-to-commit checks, or a full bake gate, load `references/bake-checklist.md` and run `local-agent/validate-bake.sh <env>`. That gate intentionally opens a fresh sim window; `RESULT: PASS` is required for validation work.
+`export-scene --workflow` takes the scene id. It records every helper-managed asset, primitive, robot, and camera with its confirmed transform and camera optics. Keep that snapshot in the run directory as authoring evidence. Pass a previous run snapshot through `--baseline` only when a later live export needs to merge it: existing prims are re-read from the current stage, newly tagged prims are added, and removed prims are omitted. `authoring_info.py` is read-only: it validates the snapshot and returns code-ready catalog metadata and derived manifest capabilities, never code.
 
-## Prerequisites
+The coding agent then patches the existing asset, scene, and manifest sources using the closest maintained source pattern. If asked to commit, stage only this task's changes to those owning sources, never the snapshot, which is not a second scene contract. Never copy a reusable USD path, canonical scale, mass, embodiment registry name, action contract, attached camera, or camera alias from memory: query `arena/.venv/bin/python scripts/authoring_info.py asset <preset>` or the complete snapshot report, then use the catalog from owning source. Scene-specific names, placement, camera optics, and explicit overrides come from the snapshot.
 
-- Workflow set up via [[i4h-workflow-setup]] (`.venv` present); the `arena/run.sh --bridge` launch depends on it.
-- An existing env id with its scene keys (the bridge edits an env in place; preserve its ids).
-- A GPU host able to launch Isaac Sim for the bridge session.
+Write only to the owning layer:
 
-## Limitations
+- Bake assets, layout, physics, cameras, randomization, reset events, and the embodiment choice into the scene's asset source and scene class.
+- Bake observations, task events, and success and failure terminations into the scene's Arena task (`arena/i4h_arena/envcfg/`); success is the environment's termination, never a policy's decision.
+- Bake cross-boundary camera and object names, embodiment, action space, DoF, control rate, and step budget into the scene manifest.
+- Bake reusable behavior into a rule-based Arena `PolicyBase` in `arena/i4h_arena/policies/`.
+- Bake a teleoperation device as an Isaac Lab `DeviceBase` in `arena/i4h_arena/devices/`, declared in the scene's `configure_env_cfg` as `env_cfg.teleop_devices`; bake cross-process robot labels or calibration into the embodiment manifest.
+- Bake a policy prompt, camera, observation, model, or training contract into the stack's task manifest.
 
-- Live edits are not persisted until an explicit bake; only bake on user request ("bake"/"save"/"persist"/"commit to source").
-- Support-surface rescale is source-only (`spawn.scale`) — moving an `AssetBaseCfg` surface live moves only the visual, not the collision mesh, so props fall through; relaunch to apply.
-- A live-added body is not GPU-simulated and must not be tensor-queried (a manual `create_rigid_body_view(...).get_transforms()` is a fatal CUDA fault); relaunch to simulate it.
-- While the bridge runs, do not edit `workflows/agentic/arena/arena/assets/<env>.py`, `workflows/agentic/arena/arena/tasks/<env>.py`, the env class, runtime, or env YAML.
+Preserve the quaternion convention at each concrete API boundary. Do not add compatibility conversions or duplicate catalog facts across Python and YAML.
+
+For a camera based on the current perspective, treat the viewport pose as an initial estimate. Compute and validate a stable live look-at from task-relevant bounds. On bake, add the confirmed env-local camera through the closest scene pattern, declare it in the manifest, and verify every recording and policy consumer that should receive it.
+
+## Validate
+
+```bash
+python3 scripts/run_tests.py --suite light
+arena/.venv/bin/python -m pytest arena/tests/test_scene.py <focused-arena-tests...> -q
+uvx ruff==0.5.2 check --config pyproject.toml <changed-python-files...>
+```
+
+The light suite checks the scene's contract test, manifests, and layering; the Arena scene test checks that the scene is still an Arena environment named after it. Use the Ruff version pinned in `.pre-commit-config.yaml`. Run focused tests through each affected component's uv project. Then stop the exported live session, reopen once with `./local-agent/bridge.sh start <scene>`, run `live_scene_edit.py verify-bake --workflow <scene> --snapshot <bake-run-dir>/live_scene.json --check "<rubric>"` (it compares every exported prim and camera, judges each declared camera's reopened capture beside its live one, and writes `verify_bake.json`), and stop when requested; static tests cannot catch a wrong quaternion convention. Do not add extra restarts between export, source editing, and this check.
+
+When physics, reset, actuation, policy observations, behavior, or success changed, run every mode of the workflow that consumes the change, as `./run.sh list` shows them; holding the robot still is insufficient:
+
+```bash
+I4H_RUN_DIR="$(pwd)/runs/<workflow>/$(date +%Y%m%d_%H%M%S)"
+./run.sh <workflow> --rule-based --episodes 1 --run-dir "$I4H_RUN_DIR"
+```
+
+Read each episode's `success` and `episode_length` from `$I4H_RUN_DIR/outputs/<timestamp>/episode_results_rank0.jsonl`; `run.sh` also prints how many succeeded.
+
+When success excludes collision, dynamic validation must include a forced-contact negative case and a fresh-reset recovery case from `references/g1-reach-and-contact.md`. Do not call the success termination validated if its configured contact signal has only ever returned false.
+
+For cleanup, stop the managed session with `./local-agent/bridge.sh stop <scene>`, a foreground run with Ctrl+C, and a background run with `./stop.sh <workflow>`; never by tool or module name, which other sessions share.
 
 ## Troubleshooting
 
-- **Error:** `.venv` / import fails or bridge won't launch - Cause: workflow not set up. Fix: run [[i4h-workflow-setup]] first.
-- **Error:** `GET /objects` / bridge URL unreachable - Cause: bridge not ready yet or wrong env URL. Fix: set `BRIDGE_URL="$(workflows/agentic/arena/run.sh bridge-url --env <env>)"` and wait for `[agentic-arena] scene-edit bridge ready` in `${RUN_DIR}/logs/bridge.log` before calling endpoints.
-- **Error:** object moves for one frame then snaps back - Cause: it's a kinematic embedded rigid body (`SCISSOR_TRAY_USD`/`SCISSOR_TABLE_USD`), so `/object/teleport` and raw `xformOp:translate` don't hold. Fix: use `helpers.move("<key>", ...)` to drive the PhysX body.
-- **Error:** a live edit returns `{"ok": false, "error": ...}` - Cause: invalid request for that entity. Fix: report the exact payload and error to the user; do not restart the bridge as a fallback.
+Fix failing contract, manifest, or layering tests before launch. If the rendered result differs, compare the baseline, authored prims, bounds, cameras, and owning source. Make one focused correction and revalidate; if the same mismatch remains, preserve the snapshot and report the unresolved difference instead of looping or claiming validation.
 
-## Final Response
+## Prerequisites
 
-Live session: report each bridge action, verified live pose, capture path, and whether source was baked from the collected bridge state.
+Require a supported existing scene, complete simulator setup, and the relevant upstream Isaac Sim skills for generic scene semantics.
 
-After bake: report files touched, cheap static check results, and final bridge state. Report fresh-source validation results only if the user explicitly asked for that validation gate.
+## Limitations
+
+Use `i4h-workflow-create` for a new workflow. A paused live session validates stationary layout but not physics, actuation, policy observations, or success. A live session is process-local; export before stopping because unexported edits are lost if it dies. The live helper covers common assets, raw USDs, cubes, transforms, cameras, inspection, capture, removal, and export; the coding agent handles source authoring and any semantics outside those utilities.
+
+## Examples
+
+- `Add a red cube, move G1, add a room camera, bake all changes, and stop.` → keep one bridge-backed simulator session open, apply the three edits live in order, export and inspect one snapshot at “bake,” patch and statically validate the owning source, reopen once for persisted-visible validation, and stop.
+
+## Completion gate
+
+Before the final reply, check it against every item below: give each one, or say why it does not apply.
+
+Report upstream skills used, live session/bridge status, edits applied live, whether persistence was authorized, owning sources changed only during bake, static tests, live and persisted `vlcheck` verdicts (or deferred), camera checks, the `verify-bake` result, dynamic rollout results including collision-negative evidence when applicable, clean stop status, and any unresolved mismatch.
